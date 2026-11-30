@@ -1093,6 +1093,7 @@ R-BL: `\[bl\] mode=(on|dim|off) cause=(boot|night|day|touch|timeout|uart|state) 
 
 ## 15. 輝度の調整(時間帯の自動輝度・調整画面・HW PWM)での UART(2026-11-30。Phase 8。`docs/design.md` §15)
 
+**2026-11-30 の確定(ユーザー回答)**: 時間帯は **朝 07:00〜09:00 / 昼 09:00〜17:00 / 夕 17:00〜22:00 / 夜 22:00〜07:00**(`slot=` の境界。`design.md` §15.3)、夜の既定は 5%、設定は RAM のみ。起こすタッチの離しは押下なしの標本 3 つで確定(`design.md` §15.6。UB5 で、押下の途中に離しが 1〜2 標本入っても続きが `[ev] btn=tap` にならないことを確認できる = ホスト試験 H-B3)。
 状態: **設計(未実装・未検証)**。**Phase 7a の `[bl]`(`design.md` §14.4)を置き換える**。`[hb]` `[init]` `[boot]` `[err]` `[st]` `[perf]` `[wifi]` `[stk]` `[wx]` `[ev]` の書式は変えない。`[scr]` は `to=adj` と `pal=9` を足す(§14.1 の `R-SCR`)。`[help]` は変えない。
 **秘密・プライバシー**: SSID・パスワード・IP・MAC・応答の本文は出さない(出すのは数値と名前だけ)。
 
@@ -1144,7 +1145,7 @@ R-SCR  : \[scr\] to=(stock|clock|adj) pal=([0-9]) clk=(\d{4}|none) kind=(sun|par
 |---|---|---|
 | UB1 | U-B1 | 起動: `[bl] mode=on cause=boot pct=100 cur=100 ...` が 1 行。`s` の `[hw]` が `pmr=1 pdr=1 pfs=0x1e mstpa7=0 gtcr=0x00000001 gtior=0x01190000 gtpr=5999 gtccrb=5999`。`[hb]` が `err=0 uf=0 drop=0` |
 | UB2 | U-B2 | `tx=b` を 2 秒おき: `pct=0`・`5`・`20`・`50`・`100`・自動(各 `cause=uart`)。各段の `s` の `[hw]` の `gtccrb` = 0 / 300 / 1200 / 3000 / 5999。`cur` = `pct`(即時) |
-| UB3 | U-B3 | 時間帯の境界の分に `cause=slot`(`slot` が変わる)→ `cur` が 1% ずつ → `cause=reach`(`tick` の差 ≒ 20 x 変化量 ± 5%)。未同期の間は `slot=none pct=<昼の値>` |
+| UB3 | U-B3 | (**既定の境界は 07:00・09:00・17:00・22:00**。試験ビルドは `-DAPP_BRIGHT_T_*` を今の時刻の前後に)時間帯の境界の分に `cause=slot`(`slot` が変わる)→ `cur` が 1% ずつ → `cause=reach`(`tick` の差 ≒ 20 x 変化量 ± 5%)。未同期の間は `slot=none pct=<昼の値>` |
 | UB4 | U-B4 | `tx=a` → `[adj] ev=enter`・`[scr] to=adj pal=9`・`[bl] cause=adj`。`n` で `ev=select`、`+` / `-` で `ev=plus` / `minus`(±5%、クランプ)。夜を 0% にしても調整中の `[bl] pct` は 20 以上。`tx=a` → `ev=close`・`[scr] to=stock`・時間帯の値へ。調整画面の間は `[scr] to=clock` が出ない。30 秒操作しない → `ev=timeout` |
 | UB5 | U-B5 | (朝にユーザー)`target = 0`(`b` の 0%)のとき 1 回触る → `[bl] cause=touch pct=30`、`[ev] btn=tap` と `[stk] busy=1` が出ない、30 秒後(`tick` の差 3,000 ± 3)`cause=timeout`。`target ≧ 5` のタッチは `[ev] btn=tap` |
 | UB6 | U-B6 | (朝にユーザー)1.2 秒以上の押下 → `[adj] ev=enter`。1 秒で離す → `[ev] btn=tap`。起動から押下が続く試験で `ev=enter` が出ない |
