@@ -1,0 +1,13 @@
+# A5 「+」を押下中(夕。押下のボタン番号 4 + 2 = 6)
+# 書式: key=整数(docs/design.md §15.5)。全キーを書く(省略しない)。
+# adj.v0〜v3 = 朝・昼・夕・夜の輝度(%)、adj.cur = 今の時間帯(0〜3、4 = なし〔時刻未同期〕)、adj.sel = 選択中の行、
+# adj.pressed = 押下中のボタン(0〜3 = 行の「−」、4〜7 = 行の「+」、8 = 確認、9 = 戻る、255 = なし)、adj.preview = 確認のプレビュー中(0/1)
+scr=2
+adj.v0=70
+adj.v1=100
+adj.v2=45
+adj.v3=5
+adj.cur=1
+adj.sel=2
+adj.pressed=6
+adj.preview=0

@@ -1092,5 +1092,34 @@ if sel S48; then
   else echo "==> SUSPECT  S48"; SUSPECTS=$((SUSPECTS+1)); echo; fi
 fi
 
+# ---------------------------------------------------------------- S49
+if sel S49; then
+  echo "### S49 輝度調整画面のアセット生成(docs/design.md §15.5、H-B7 の前半): gen_adjust_assets.py --check(パレット <= 256・全 ramp が mix565 と一致・字 25 字・コントラスト・当たり判定・全画素を書く・文字の矩形)/ 2 回の生成で同一 / コミット済みのプレビュー PNG と一致 / 株価・時計の生成物が変わらない"
+  rc=0
+  "$PY" -I "$ROOT/tools/gen_adjust_assets.py" --check || rc=1
+  rm -rf "$BUILD/adj_prev1" "$BUILD/adj_prev2" "$BUILD/adj_c8a" "$BUILD/adj_c8b"; mkdir -p "$BUILD/adj_prev1" "$BUILD/adj_prev2"
+  "$PY" -I "$ROOT/tools/gen_adjust_assets.py" --preview-dir "$BUILD/adj_prev1" --emit-c8 "$BUILD/adj_c8a" >/dev/null || rc=1
+  "$PY" -I "$ROOT/tools/gen_adjust_assets.py" --preview-dir "$BUILD/adj_prev2" --emit-c8 "$BUILD/adj_c8b" >/dev/null || rc=1
+  n=0
+  for f in "$BUILD"/adj_prev1/*.png; do
+    b="$(basename "$f")"; n=$((n+1))
+    cmp -s "$f" "$BUILD/adj_prev2/$b" || { echo "  NG: 再実行で出力が違う: $b"; rc=1; }
+    cmp -s "$f" "$ROOT/tools/assets/adjust/preview/$b" || { echo "  NG: コミット済み tools/assets/adjust/preview/$b が生成物と違う(再生成が必要)"; rc=1; }
+  done
+  echo "  比較したプレビュー PNG = $n(sheet + extra + palette + state_A0〜A7 = 11)"
+  [ "$n" -eq 11 ] || rc=1
+  m=0
+  for f in "$BUILD"/adj_c8a/*; do
+    m=$((m+1)); cmp -s "$f" "$BUILD/adj_c8b/$(basename "$f")" || { echo "  NG: 再実行で .c8 / .pal が違う: $(basename "$f")"; rc=1; }
+  done
+  echo "  2 回の --emit-c8 で同一のファイル = $m(A0〜A7.c8 8 + adj.pal 1 = 9)"
+  [ "$m" -eq 9 ] || rc=1
+  STOCK_SHA="205b6010b8d173e3f4a7ba4322b9cbd38ea51785c1748991acb805ef4245eb45"      # 株価(Phase 5 の値)
+  CLOCK_SHA="bf6f6250ff62ab40dae9a4ad1f6a432012184ee3019b197f2deb18d36058a2b6"      # 時計・天気(Phase 6 の値)
+  "$PY" -I "$ROOT/tools/gen_stock_assets.py" --check | grep -q "$STOCK_SHA" && echo "  株価の出力の sha256 は変わらない" || { echo "  NG: gen_stock_assets.py --check の sha256 が変わった"; rc=1; }
+  "$PY" -I "$ROOT/tools/gen_clock_assets.py" --check | grep -q "$CLOCK_SHA" && echo "  時計・天気の出力の sha256 は変わらない" || { echo "  NG: gen_clock_assets.py --check の sha256 が変わった"; rc=1; }
+  result S49 $rc
+fi
+
 echo "================ 集計: PASS=$PASSES FAIL=$FAILS SKIP(未実施)=$SKIPS SUSPECT(不具合の可能性)=$SUSPECTS ${FAILED_LIST:+(失敗:$FAILED_LIST)}"
 [ $FAILS -eq 0 ]
