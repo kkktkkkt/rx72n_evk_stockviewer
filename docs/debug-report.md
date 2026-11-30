@@ -576,3 +576,39 @@
 - V-C2・V-C3(ユーザーの目視)。株価画面と時計・天気画面の切り替えの色化け・ちらつきの目視は、ユーザーの目視が最終。
 
 ログ: `jobs/dbg/c6d-rfp-write.log`、`c6d-rfp-reset1.log`、`c6d-rfp-check.log`、`c6d-rfp-check2.log`(`E3000201`)、`c6d-s1.out`、`c6d-s2.out`、`c6d-curl-wx.txt`(生のログには IP が含まれうる。`docs/` へコピーしない)。画像: `jobs/cam/c6d-*.jpg`。
+
+
+## D. Phase 6d の続き(2026-11-30 13:50〜14:03。ユーザーが USB を差し直し、LCD の紙を外した後)
+
+### D0. 結論
+
+| 項目 | 判定 | 根拠(数値と状態のみ) |
+|---|---|---|
+| 接続 | **回復** | PnP に `E2 Lite`(OK)と COM7 が見える。`rfp-cli … -sig -run` は exit 0 |
+| 載っていたプログラム | **別のプログラム**(LCD の輝度実験。ユーザー申告) | `[boot]` の `fw=` が違い(名前と `build=Nov_28_2026_20:09:13`)、`[hb]` の書式も株価のものと違う。生ログは保存: `jobs/dbg/c6d-s3.out`(60 秒。内容は書かない) |
+| 書込み | **成功** | `N2-product.mot` を `rfp-cli -a -run`(`jobs/dbg/c6d-rfp-write2.log`。45 秒、exit 0)。以後の `[boot]` は `build=Nov_28_2026_09:35:16` で N2-product と一致 |
+| **`pts`(紙を外した後)** | **`pts=0`** | 輝度実験のプログラムで 54 行、N2-product で 132 + 51 行、すべて `pts=0 x=0 y=0`。前回(紙あり)は 1,903 行すべて `pts=1 x=106 y=117`。**押下が続いた原因は LCD の表面の物(紙)で、タッチ IC の不具合ではなかった** |
+| 起動(再確認) | 合格 | `[wx] res=ok src=boot`(ms=640)→ `to=clock`(tick 1000)→ `[stk] sym=0〜2` の順。`cycle=1 ok=7 fail=0 ms=9710`。日本株が取引中で `mkt=t`(sym=0・1)、^GSPC は `mkt=c`(U-3 の日本株側も実機で確認) |
+| **U-C6(`x`)** | **合格** | 下の D1 |
+| `[hb]` | 合格 | N2-product の録音(s4 132 行 + s5 51 行)で `uf=0 err=0 drop=0 i2c_fail=0`。`[err]` 0 件 |
+| 最後の基板 | **N2-product で走行中** | `rfp-cli -sig -run`(13:53:05)で起動。14:02:46 まで `[hb]` が進み `pts=0 err=0`。gdb は使っていない |
+
+### D1. U-C6 の実測(`serial-read.ps1 -Seconds 50 -Stamp -Tx x????????????????? x -TxGapMs 1000`。`jobs/dbg/c6d-s5.out`)
+
+| 試験 | 送信と結果 | 判定 |
+|---|---|---|
+| 時計・天気画面中の `x` | `to=clock`(tick 35500)の 1.75 秒後 13:59:02.357 に `x` → `[ev] btn=tap src=uart`(+27ms)→ `[scr] to=stock`(tick 35676)→ `[stk] net=on busy=1` → **`[wx] res=ok src=uart` が最初**、続いて `[stk] res=ok sym=0,1,2 src=uart` → `cycle=2 ok=7 fail=0 ms=10130`。**次の `to=clock` は tick 36675 = `to=stock` の tick 35676 + 999**(1,000 ± 3) | 合格 |
+| 株価画面中の `x` | 13:59:20.572 に `x`(`to=stock` の 37175 の後)→ `[ev] btn=tap src=uart` → `[scr] to=stock`(同じ画面の再描画。`to` は変わらない)→ `[wx]` が最初、続いて `sym=0〜2`、`cycle=3 ok=7 fail=0`。**次の `to=clock` は tick 38497 = `x` の tick 37499 + 998**(1,000 ± 3) | 合格 |
+| 取得中の 2 回目の `x`(`req=busy`)、実タッチ | 未実施 | |
+
+## D2. LCD の撮影(紙を外した状態。`jobs\cam\c6d2-*.jpg`。git 管理外、`docs\` へコピーしていない。カメラ越しの色は実物と違う)
+
+- 時計・天気画面(`c6d2-ck1-r.jpg`、13:53:45.9。`to=clock` の 0.3 秒後): 背景は**黄〜琥珀**(晴れ = sun の色)、**`13:53`**(UART の `clk=1353`)、日付行(小さく、読み取りにくい)、気温 **`13°`**(`temp=13`)、**太陽のアイコン**、天気名(小さい)。UART の `kind=sun temp=13` と一致。傾き・映り込みあり、文字は小さいものが読みにくい。
+- 株価画面(`c6d2-sk2-r.jpg`、13:55:08): **`2,690` / `59,821.16` / `7,297.49`、`+3.42%` / `+1.89%` / `+1.60%`**(UART の `p100=268950 / 5982116 / 729749` と `bp=342 / 189 / 160` と一致)。暗い背景。
+- 切り替えで色化けは写真では見えない(瞬間切り替えで、撮影の 1 コマには出ない)。**最終の目視(色・ちらつき・V-C2・V-C3)はユーザー**。
+
+## D3. 確かめられなかったこと
+
+- 実タッチ(ユーザー)、取得中の `x` の `req=busy`、10 周期連続、U-C7・U-C8(別の試験ビルドが要る)、V-C2・V-C3(ユーザーの目視)。
+
+ログ: `jobs/dbg/c6d-s3.out`(別のプログラム)、`c6d-rfp-reset3.log`、`c6d-rfp-write2.log`、`c6d-rfp-reset4.log`、`c6d-s4.out`、`c6d-s5.out`(生ログには IP が含まれうる。`docs/` へコピーしない)。画像: `jobs/cam/c6d2-*.jpg`。
