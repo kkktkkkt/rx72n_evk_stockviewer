@@ -1,21 +1,20 @@
 # ビルド・デバッグ手順(LLM向け)
 
-最終更新: 2026-11-19
+最終更新: 2026-11-30
 
 ## 0. 状態(重要)
 
 | 項目 | 状態 |
 |---|---|
-| `tools/find-tools.ps1` | **未実行・未検証** |
-| `tools/build.ps1` | **未実行・未検証** |
-| `tools/debug.ps1` | **未実行・未検証** |
+| `tools/build.ps1 -Mode Headless -Clean` | **実行済み・動作確認済み**(2026-11-27〜、末尾の実行ログ)。**ジョブランナー経由の `build` は、ELF の確認が最後の段の完了前に走り、「ELFが見つからない」と誤報することがある。直接実行の結果を採用する** |
+| `tools/find-tools.ps1` / `tools/debug.ps1` | 複製元から引き継いだもの。株価ガジェットでは書込みに `rfp-cli`、確認に `tools/serial-read.ps1`・`tools/gdb-run.ps1` を使った(`docs/cli-debug.md`) |
 
-これらは `.launch` / `.cproject` の実際の設定と e² studio の一般的な使い方から組み立てた。**ユーザーPCで一度も走らせていない。** 初回に実行した結果(成功/失敗、実際のパス、直したところ)を、下の「実行記録」に必ず書き足す。
+以下の「使い方」は、複製元の `rx72n_gcc` 時点の記述で、フォルダ名だけを直したもの。実際の手順と結果は、末尾の実行ログと `docs/cli-debug.md` を正とする。
 
 ## 1. 使い方(PowerShell、ユーザーPCで実行)
 
 ```powershell
-cd D:\workspace\rx72n\rx72n_gcc
+cd D:\workspace\rx72n\rx72n_stockview
 .\tools\find-tools.ps1                 # 必要なexeの場所を探して表示
 .\tools\build.ps1 -Mode Headless       # e² studio をヘッドレスで起動してビルド(e² studio を閉じてから)
 .\tools\build.ps1 -Mode Make           # 生成済みMakefileを使う。事前に e² studio で1回ビルドしておく
