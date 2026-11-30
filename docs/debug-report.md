@@ -816,3 +816,16 @@
 - カメラの輝度の比較は、LCD の領域が飽和ぎみで差が小さい(215.0〜218.9)。判定は gdb(`GTCCRB`)と UART の `[hw]` を主とする。
 
 ログ: `jobs/dbg/b2-rfp-write.log`、`b2-rfp-reset1.log`、`b2-serial1.out`(書込みと起動)、`b2-serial2.out`(U-B4)、`b2-serial3.out`(カメラ用)、`b2-serial4.out`(U-B6 とカメラ)、`b2-serial5.out`(U-B7・夜 0%・クランプ)、`b2-serial6.out`(gdb 後の `[boot]`)、`b2-serial7.out`(最終の `s`)、`b2-gdbrun.out`、`jobs/gdbrun-b2regs-20261130-200543.*`(生のログには IP が含まれうる。`docs/` へコピーしない)。画像: `jobs/cam/b2/`(git 管理外)。スクリプト: `tools/gdb/mi-b2-regs.gdb`。
+
+## J8. 追記(2026-11-30 20:30〜20:32): 固着の解消の確認
+
+| 時刻 | 状況 | 結果 |
+|---|---|---|
+| 20:30 | ユーザーが LCD の物を外した後(リセットなし。`b2-serial8.out`) | **まだ `pts=1 x=96 y=90`**(tick 120600〜120700。リセットしないと解けない) |
+| 20:30 | ユーザーが USB を抜き差し(電源の入れ直し)した直後(`b2-serial9.out`) | COM7 は開けたが **12 秒間 0 バイト**。電源を入れ直しただけでは、E2 Lite 接続の基板は走り出さない |
+| 20:31 | `rfp-cli -sig -run`(exit 0、`Operation successful`。`b2-rfp-reset2.log`)。E2 Lite は認識された | `[boot] build=Nov_30_2026_19:48:20`(B2-product。書き直し不要) |
+| 20:31〜 | 起動後の UART(`b2-serial10.out`) | **`[hb]` 44 行すべて `pts=0 x=0 y=0`**、`uf=0 err=0 drop=0`。**固着は解けた**(原因は LCD に触れていた物。タッチ IC のリセットの調査は不要) |
+
+状態: B2-product が通常の画面(自動輝度。夕 45%)で走行中、調整画面ではない(`[adj]` `[ev]` `[err]` 0 件)。gdb は使っていない。
+
+**ユーザーの長押しの後の UART の取り方**: ユーザーが操作した直後に `powershell -NoProfile -ExecutionPolicy Bypass -File tools/serial-read.ps1 -Port COM7 -Seconds 60 -Stamp > jobs/dbg/b2-user1.out` を実行する(操作の前から録りたいときは、先にこれを起動してから操作してもらう)。見る行: `[hb]` の `pts`(押している間 1、離すと 0 に戻る)、`[adj] ev=enter`(長押しで 1 回)、`ev=minus` / `plus`、`ev=close` / `timeout`、`[scr] to=adj pal=9`、1 秒タップのとき `[ev]`(通常のタップ)と `[stk] net=on busy=1`。**`pts=1` が離しても続くなら固着の再発**。
