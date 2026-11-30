@@ -524,3 +524,55 @@
 - ローカルの注意: 04:16 から約 5 時間、ツールの待ちで時刻が飛んだ(基板は 04:16 から 09:12 まで停止し、LCD は消えていた)。
 
 ログ: `jobs/dbg/n7-rfp-write.log`、`n7-rfp-reset1.log`、`n7-rfp-reset2.log`、`n7-rfp-final.log`(`E4000004`)、`n7-rfp-final2.log`、`n7-serial*.out`、`jobs/gdbrun-n7bl*-*`、`jobs/gdbrun-n7b4-*`(生ログには IP が含まれうる。`docs/` へコピーしない)。画像: `jobs/cam/n7-*.jpg`(git 管理外)。スクリプト: `tools/gdb/mi-n7-bl.gdb`、`tools/gdb/mi-n7-b.gdb`。
+
+
+---
+
+# デバッグ報告: Phase 6d(時計・天気画面の結合)— `N2-product.mot` の書込みと確認(途中。U-C6 と最後の走行確認は未完)
+
+実施日: 2026-11-28 09:35〜10:04(JST。土曜の朝)、続きの確認 2026-11-30 13:47 / 担当: デバッグ / 対象: `jobs\artifacts\N2-product.mot`(`[boot]` の `build=Nov_28_2026_09:35:16`)。再ビルドなし。製品コードの修正なし。gdb は使っていない。
+
+## C0. 結論
+
+| 項目 | 判定 | 根拠(数値と状態のみ) |
+|---|---|---|
+| 書込み | **成功** | `Operation successful`、exit 0、46 秒、初回(`jobs/dbg/c6d-rfp-write.log`) |
+| **U-C1** 起動 | **合格** | `[boot]` 09:37:30.97 → `[wx] res=ok src=boot`(ms=3390、`sync=1`)09:37:42.63 → `[stk] res=ok sym=0` 09:37:45.65。**`[wx]` が `sym=0` より前**。**最初の `[scr] to=clock`(`pal=2 clk=0937 kind=partly temp=9`)は `[boot]` から 11.66 秒(tick 1133)**で、10〜12 秒の範囲。起動の `cycle=1 ok=7 fail=0 ms=12390`。`[wx]` の `ms` ≦ 5,000 |
+| **U-C2** 天気の値 | **合格(完全一致)** | 板 `temp10=89 wmo=2 kind=partly obs=0930`(09:37:42)、PC の `curl` 1 回(09:38:01、HTTP 200)も `temperature_2m=8.9`、`weather_code=2`、`time=09:30`。`temp10` `wmo` `obs` が完全一致。2 周期目・3 周期目の板は `temp10=91 wmo=2 obs=0945`(PC の curl は追加していない。1 回だけ) |
+| **U-C3** 切り替え | **合格** | 09:37 〜 10:04 の `[scr]` で `to` が変わる行 213 のうち、`to=clock → to=stock` は**全て 500 tick ちょうど**、`to=stock → to=clock` は**全て 1,000 tick ちょうど**(誤差 0。±3 以内)。例外は起動直後の最初の `stock → clock`(1,130。時刻と天気がそろうまで待つ設計どおり)の 1 件だけ。`[hb]` 1,903 行(s1 310 + s2 1,593)で `uf=0 err=0 drop=0 i2c_fail=0`、`[err]` 0 件 |
+| **U-C4** 周期 | **合格(3 周期。10 周期は未実施)** | 3 周期とも 天気 1 + 株価 3 がすべて `res=ok`、`[stk] cycle= ok=7 fail=0`: ①起動(src=boot)09:37:39 開始、ms=12390 ②src=timer 09:47:39 開始(`[wx]` ms=650、`cycle ms=9670`)③src=timer 09:57:39 開始(`[wx]` ms=720、`cycle ms=9900`)。**周期の間隔は 600.0 秒、600.0 秒**(各 `[wx]` 完了時刻 − `ms`)。平文 TCP(天気)と SSL(株価)を混ぜても 2 回続けて失敗なし(R20 は 3 周期の範囲で問題なし)。`err=9` なし |
+| **U-C5** 分の変わり目 | **合格** | 時計・天気画面にいる間の分の再描画 27 回で、受信時刻と分の 0 秒の差は、起動直後の同期後が +0.74 秒、1 回目の `timer` 同期後(09:47:39)が −0.03〜−0.04 秒(分の 0 秒の 0.03 秒前に表示が変わった)、2 回目の同期後(09:57:39)が +0.20 秒。**全て ±3 秒以内**。`clk` の逆戻りは 0 回。取得ごとの同期でずれは ±0.8 秒の範囲で動く |
+| **U-C6** タップ(`x`) | **未実施** | 基板が応答しなくなった(下の C3)。未確認 |
+| `pts`(タッチの押下) | **押下が続いた(紙を外す前)** | 09:37〜10:04 の `[hb]` 1,903 行すべてが `pts=1 x=106 y=117`。**ユーザーが LCD の紙を外した後の確認は未実施**(基板が応答しないため) |
+| 基板の最後の状態 | **応答なし(要ユーザー作業)** | C3 参照 |
+
+## C1. 手順とコマンド
+
+| # | 内容 | コマンド・結果 |
+|---|---|---|
+| 1 | 書込み | `rfp-cli -d RX72x -t e2l -if fine -auth id FF… -noquery -noprogress -a -run jobs\artifacts\N2-product.mot`(直接実行。46 秒、exit 0) |
+| 2 | UART を先に録り、リセット | `tools\serial-read.ps1 -Port COM7 -Baud 115200 -Seconds 400 -Stamp`(`jobs/dbg/c6d-s1.out`)→ 5 秒後に `rfp-cli … -sig -run`(09:37:29〜31、exit 0)。`[boot]` は 09:37:30.97。続けて 2 本目 1200 秒(`c6d-s2.out`、09:44:05〜10:04:04)。2 本の間の隙間は約 1 秒以内 |
+| 3 | PC の天気 | `curl.exe -s -i -A "rx72n-stockview/1" "http://api.open-meteo.com/v1/forecast?latitude=35.68&longitude=139.76&current=temperature_2m,weather_code&timezone=Asia%2FTokyo"` を 1 回(09:38:01、HTTP 200。`c6d-curl-wx.txt`) |
+| 4 | LCD | `tools\cam-grab.ps1 -Frames 3`(`jobs\cam\c6d-clk1〜3.jpg`、`-r` は 180 度回転。git 管理外、`docs\` へコピーしていない)。`[scr] to=clock` の行が出た直後(0.1〜0.2 秒後)に 3 回撮った |
+| 5 | 解析 | 録音を Python で解析(`[scr]` の間隔、`[hb]`、`[wx]`、`[stk]`、分の変わり目) |
+
+## C2. LCD の撮影(紙が載っていた状態。カメラ越しの色は実物と違う)
+
+- 時計・天気画面(`c6d-clk2-r.jpg`、09:38:42.7 撮影。`to=clock` の 0.1 秒後): 背景は**青**(天気 partly の色)、**`09:38`**(UART の `clk=0938` と一致)、日付 **「11月28日(土) 東京都」**(土曜、PC と一致)、気温 **「9°」**(UART の `temp=9` と一致)、天気名 **「晴れ時々くもり」**、アイコンは**太陽と雲**(partly)。UART の `kind=partly temp=9` と一致。画面の傾き・映り込みはあるが、文字は読める。
+- 株価画面は今回は撮っていない(前回までの報告のとおり)。最終判断(色・見た目)はユーザーの目視(V-C2)。
+
+## C3. 基板が応答しなくなった(2026-11-30 13:47 の確認)
+
+- 10:04 の録音の終わりまで基板は走行中(`[hb]` が進み `err=0`)。
+- 2026-11-30 13:47: `serial-read.ps1`(COM7、8 秒と 12 秒)は**0 バイト**(エラーなしで開けるが何も来ない)。`rfp-cli … -sig -run` は **`E3000201: Cannot find the specified tool.`(2 回とも)**、`rfp-cli -list-tools` は引数不足で参照できず。PnP に E2 Lite(Renesas のデバイス)が**見えない**。COM7(USB シリアル)は一覧に残っている。
+- 推定(未確認): 基板の E2 Lite 用 USB ケーブル(ECN1)が抜けた、または基板の電源が落ちている。紙を外す作業で外れた可能性がある。**ユーザー作業**: ECN1 と CN8 の両方の USB を差し直し、基板の電源が入っていることを確認する。
+- そのため **U-C6(`x`)、紙を外した後の `pts`、紙なしの LCD 撮影、基板を N2-product で走行中に戻す**は未実施。
+
+## C4. 確かめられなかったこと
+
+- U-C6(時計・天気画面にいる間の `x`)、実タッチ(ユーザー)。
+- 紙を外した後の `pts=0` の確認(続くならタッチ IC の可能性)。
+- 10 周期連続(U-C4)、U-C7・U-C8(別の試験ビルドが要る。ビルド担当に依頼してからやる)。
+- V-C2・V-C3(ユーザーの目視)。株価画面と時計・天気画面の切り替えの色化け・ちらつきの目視は、ユーザーの目視が最終。
+
+ログ: `jobs/dbg/c6d-rfp-write.log`、`c6d-rfp-reset1.log`、`c6d-rfp-check.log`、`c6d-rfp-check2.log`(`E3000201`)、`c6d-s1.out`、`c6d-s2.out`、`c6d-curl-wx.txt`(生のログには IP が含まれうる。`docs/` へコピーしない)。画像: `jobs/cam/c6d-*.jpg`。
