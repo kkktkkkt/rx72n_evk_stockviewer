@@ -431,3 +431,38 @@ Phase 7a の `night_core`(夜の完全消灯)を置き換えた。長押し・�
 RX 用 GCC 14.2(`-Og -Wstack-usage=100 -Wall -Wextra`、単独 `-c`): `bl_pwm.c` `bright_core.c` `lcd_panel.c` `app_main.c` `app_logfmt.c` は警告なし(`APP_BRIGHT` 0 / 1、`APP_STK_PREVIEW=1`・`APP_CLK_PREVIEW=1`・`APP_WX=0`・`APP_WIFI_TEST=1`・`APP_BRIGHT_V_NIGHT=0` でも)。スタック: `applog_fmt_bl` 96(上限 100 の近く)、`applog_fmt_hw` 72、`bl_start` 44、`app_main` 40。ROM(`.o` の text): `bl_pwm` 579、`bright_core` 1,148、`app_main` +88、`app_logfmt` +468、`night_core` −523(約 +1.8KB)。RAM(`.bss`): `app_main` +12・`bl_pwm` +1。`APP_BRIGHT = 0` では `bl_pwm.o` `bright_core.o` が 0 バイト。
 
 ビルド担当へ: `HardwareDebug` の makefile(`subdir.mk` ほか)に `bl_pwm.c` `bright_core.c` を足し、`night_core.c` を外す(e² studio のプロジェクトの更新)。デバッグ担当へ: U-B1・U-B2・U-B3・U-B8・U-B9・G-B1・V-B1(設計 §15.10)。`tools/gdb/mi-n7-b*.gdb` は `s_night` を読むので `s_br` に直す。`tx` の許可文字は 8b では `b` `s` で足りる(`a` は 8c)。
+
+## Phase 8c: 長押しと輝度調整画面(docs/design.md §15.11 の 8c。2026-11-30。ホスト試験と RX 用 GCC の単独 `-c` のみ。ヘッドレスビルド・実機は未実施)
+
+長押し(1.2 秒)でどの画面からでも輝度調整画面(第 3 の画面 `UI_SCR_ADJ` = 2)へ入る。4 つの時間帯の「−」「+」・数値・バー・確認・戻る。設定値は RAM のみ(電源の入れ直しで既定値)。見た目は 8a で承認済みのまま(**変えたのは時間帯の目安の文字だけ**: 朝 `7〜9時`・昼 `9〜17時`・夕 `17〜22時`・夜 `22〜7時`。旧プレビューとの画素差は、各行の目安の矩形の中だけ = 8 状態とも 450 画素。それ以外は 0)。
+
+| ファイル | 内容 |
+|---|---|
+| `tools/gen_adjust_assets.py` | 時間帯の定数を 420 / 540 / 1020 / 1320 に(`bright_core.h` の既定と同じ)。`--emit-c`(`adj_assets.h` `adj_data.c`)を追加。ramp は 33 段に展開(`gfx_a8_ramp` 用。Python の丸めと同じ)。当たり判定の表(`ADJ_HIT_TABLE`・番号 `ADJ_BTN_*`)も生成する。`gen_stock_assets.py` `gen_clock_assets.py` は変えていない(`--check` の sha256 は不変) |
+| `src/app/adj_assets.h` `adj_data.c`(新規。生成物) | F20 の字 25 字、角の A8(外 8 x 8 x 4・内 6 x 6 x 4)、ramp 19 本 x 33、パレット 256(`adj_pal`、使う添字 196)、座標・色の添字・当たり判定の表。`APP_BRIGHT = 0` では `adj_data.c` が空 |
+| `src/app/ui_adj.c`(新規) | `ui_render_adj(const adj_view_t *, fb)`。Python の `render()` と同じ順序で全画素を書く。F30 は株価の `ui_glyphs[UI_FONT_30]` を使う。時間帯の目安は `APP_BRIGHT_T_*` の時から作る(60 の倍数でなければ `#error`。`-DAPP_BRIGHT_T_ANY_MIN=1` で迂回) |
+| `src/app/ui_render.c` `ui_render.h` | `ui_render` の先頭に調整画面の分岐。`ui_pal_ptr(9)` = `adj_pal`。`ui_render_adj` の宣言 |
+| `src/app/ui_logic.h` `ui_logic.c` | `UI_SCR_ADJ`。`ui_ev_t` に `x` `y`、`UI_EV_LONG` `UI_EV_PRESS` `UI_EV_REPEAT`。固着ガード(`armed` / `arm_cnt`。`UI_ARM_N` = 3)、長押し(`APP_ADJ_HOLD_MS` = 1200)、調整画面の PRESS / REPEAT(500ms 後から 200ms ごと。− / + のボタンだけ。別のボタンへ動いたら止まる。合計 3 秒 = 押下を無視する 3,000ms の上限で止まる)、座標が範囲外・2 点以上は押下にしない、調整画面ではタップ・UART の x を捨てる、`ui_screen_step` は調整画面の間は何もしない、`ui_set_adj`、`ui_touch_down`、パレット番号 9 |
+| `src/app/bright_core.h` `bright_core.c` | `adj_view_t`、`adj_ev_t`、`bright_adj_enter` / `leave` / `press` / `next` / `view` / `ev_name`、`bright_adj_hit`(**ヘッダーの `static inline`**。`ADJ_HIT_TABLE` を使う)。`bright_t` に `adj` `sel` `preview` `fast` `t_adj` `t_prev`。`bright_update` に操作なし 30,000ms の時間切れ(`BR_CHG_ADJ_END`)とプレビュー 5,000ms の終わり。調整中の目標 = max(選択行の値, 20)、プレビュー中は選択行の値(0 も)。入り・操作・プレビューの始終は即時、戻る・時間切れだけなめらか。`bright_filter`: 調整画面で 0% を確認している間のタッチは、プレビューを終えるだけ(起こしの 30% にしない。離しは 3 標本) |
+| `src/app/app_logfmt.h` `app_logfmt.c` | `applog_fmt_scr_adj`(`[scr] to=adj pal=9`)、`applog_fmt_adj`(`[adj]`)。`APPLOG_CMD_ADJ`(`a`)・`APPLOG_CMD_UP`(`+`)・`APPLOG_CMD_DOWN`(`-`)。`n` は従来の `APPLOG_CMD_NEXT`。`applog_fmt_scr` は変えていない(pal 0〜8) |
+| `src/app/app_main.c`(`#if APP_BRIGHT`) | `UI_EV_LONG` → `adj_open`(`bright_adj_enter` + `ui_set_screen(UI_SCR_ADJ)` + `[adj] ev=enter`)。`PRESS` / `REPEAT` → `bright_adj_hit` → `bright_adj_press` → `[adj]`(「戻る」は `adj_close` で株価画面へ + `[adj] ev=close`)。`BR_CHG_ADJ_END` → `adj_close` + `[adj] ev=timeout`。毎 tick `adj_view_step`(`bright_adj_view` + 押している間のボタン → `ui_set_adj`)。`[scr]` は調整画面のとき `applog_fmt_scr_adj`。UART `a`(開く / 閉じる)・`n`(選択行を次へ)・`+` `-`(選択行 ±5%。調整画面の間だけ効く)。`s` は `[bl]` の次に `[adj] ev=state`。タップだけが `wx_request` になる(LONG / PRESS / REPEAT は更新要求にしない) |
+| `tools/fb_hostrender.c` `c8png.py` | 状態ファイルの `adj.*` キー。`sheet` に `A`(A0〜A7)を渡せる(説明だけ) |
+| `tests/host/` | 新規: `test_ui_adj_touch.c`(H-B5)、`test_bright_adj.c`(H-B4)、`test_ui_adj.c`(H-B6)、`test_app_main.c` に `T_ADJ` / `T_ADJ_STUCK`(S34 の `adj` `adjstuck`)。`run.sh` に S51(タッチ。変異 10)・S52(調整の論理。変異 9)・S53(C の生成物・描画・Python との全画素一致。変異 4)。既存の試験の更新: 固着ガードの前置き(`test_ui_tap` `test_touch_decode` `test_ui_stock` `test_ui_screen`)、押下 3,000ms の上限の試験を 1,200ms の長押しの規則に書き換え、`ui_set_screen` の範囲外は 3、`applog_cmd_parse` の `+` `-` `a` |
+
+設計との違い・判断が要る点:
+1. **`bright_adj_hit` は `bright_core.h` の `static inline`**(設計は `bright_core` の関数)。`ui_logic.c`(押下の場所の追跡)も使うため。`ui_logic` を使う全試験に `bright_core.c` をリンクしなくて済む。表は生成物(`adj_assets.h`)から。
+2. **押下 3,000ms 超 = タップにしない、の試験は 1,200ms の長押しに置き換わった**(設計 H-B5 ⑧ は「既存のタップ検出が変わらない」)。1,200ms 以上の押下は LONG なので、タップになるのは 1,190ms まで。3,000ms の上限の規則は残してあり、調整画面の REPEAT を止める。
+3. **座標が範囲外(x ≥ 480 か y ≥ 272)の標本は「押されていない標本」として扱う**(離しの標本)。固着ガードの数え方だけは `pressed` を見る(範囲外の標本は離しにしない)。旧試験「座標は使わない(65535 でもタップ)」は範囲外をタップにしない形に直した。
+4. **「戻る」で閉じた後の離しはタップにしない**(`press_adj`)。設計に無い。無いと、戻るを押して離すたびに株価の更新要求(`wx_request`)が出る(統合試験で見つかった)。
+5. REPEAT の合計 3 秒は、別の定数にせず、押下を無視する 3,000ms の上限(`UI_TAP_HOLD_MAX_MS`)に任せた(2,900ms の次の 3,100ms が上限の外なので、別の条件にすると観測できない = 同値の変異になる)。REPEAT は − / + のボタンだけ(確認・戻る・ラベル・余白は PRESS だけ)。
+6. **時間帯の 60 の倍数の `#error` は `ui_adj.c`**。窓の試験ビルド(U-B3。分単位の境界)は **`-DAPP_BRIGHT_T_ANY_MIN=1`** を付ける(目安の文字は切り捨ての時になるだけ)。`bright_core.h` は昇順だけ見る(S44 の 421 は通るまま)。
+7. `[bl]` は、調整の操作(`cause=adj`)と確認(`cause=prev`)でも、目標が同じでも 1 行出す(`b` と同じ。調整中の 1 回の操作 = 1 行にするため)。`[scr] to=adj` は調整画面を描き直すたびに 1 行(株価・時計と同じ規則)なので、押し続けの 5 回/秒で `[adj]` `[bl]` `[scr]` の 3 行 x 5 = 15 行/秒になる(行キュー 8 行。`drop` を U-B4 で見る)。
+8. `bright_adj_leave(b, now_ms)` の `now_ms` は使っていない(設計の署名のまま)。`bright_adj_press` は操作として余白の押下(`ADJ_BTN_NONE`)も 30 秒を数え直す。
+9. 調整画面の押下表示は `ui_touch_down`(直前の標本が押下)と、押下確定のボタン番号(`s_adj_btn`)で作る。離しの 3 標本の確定を待たず、最初の離しの標本で戻る。
+
+試験(`bash tests/host/run.sh` 全体 = PASS 41 / FAIL 0 / SKIP 1〔S12 = この環境に libasan が無い。8c 以前から〕/ SUSPECT 0)。H-B4 = S52、H-B5 = S51、H-B6 = S53(C と Python の全画素一致 A0〜A7 = 0 バイト差。8 状態の CRC-32 は `test_ui_adj.c` の `GOLDEN`)、H-B7 の C の部分 = S53、H-B9 の `[adj]` `[scr] to=adj` `a` `n` `+` `-` = S8、結合(U-B4・U-B6・U-B7 のホスト版)= S34 の `adj` `adjstuck`。S49 のプレビュー PNG は目安の文字を直して再生成した。
+
+RX 用 GCC 14.2(`-Og -Wstack-usage=100 -Wall -Wextra`、単独 `-c`。`APP_BRIGHT` 0 / 1): `ui_logic.c` `ui_adj.c` `adj_data.c` `bright_core.c` `ui_render.c` `app_logfmt.c` `app_main.c` は警告なし。スタック(増えた関数): `draw_seq` 80、`applog_fmt_adj` 80、`corner4` 76、`draw_button` 60(`applog_fmt_bl` 96 は 8b から)。ROM(`.o` の text。8b の HEAD との差): `adj_data` 9,331(新規)、`ui_adj` 1,587(新規)、`ui_logic` +693、`bright_core` +643、`app_main` +887、`app_logfmt` +492、`ui_render` +40 = 約 +13,700 バイト(設計の見積 約 +16,000 に 8b の分を含む)。RAM(`.bss`): `app_main` +68(`ui_t` が `ui_ev_t` の x y・調整画面の表示値 2 つ・固着ガードなどで増えた)、`.data` +1(`s_adj_btn`)。`APP_BRIGHT = 0` では `adj_data.o` `ui_adj.o` `bright_core.o` が 0 バイト、`ui_logic.o` は +693(調整画面の分岐は残る)。割り込みの追加なし。
+
+ビルド担当へ: `HardwareDebug` の makefile(`subdir.mk` ほか)に **`ui_adj.c` `adj_data.c`** を足す(e² studio のプロジェクトの更新)。
+デバッグ担当へ: `tools/job-runner.ps1` ほかの `tx` の許可文字に **`a`** を足す(`b` `n` `+` `-` `s` は既にある)。U-B4(`a` `n` `+` `-`、`[adj]`・`[scr] to=adj pal=9`・`[bl] cause=adj`、30 秒で `ev=timeout`、調整中に `to=clock` が出ない)・U-B6(長押し。固着は LCD に物を当てて起動)・U-B7(調整中の `x` を無視)・G-B1・V-B2。U-B3 の窓の試験ビルドは `-DAPP_BRIGHT_T_ANY_MIN=1` を付ける。調整中の `[scr]` `[adj]` `[bl]` の行数(押し続けで 15 行/秒)と `drop` を見る。

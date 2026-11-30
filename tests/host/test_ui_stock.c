@@ -432,6 +432,7 @@ static void test_ui_logic(void)
     memset(&dn, 0, sizeof(dn)); memset(&up, 0, sizeof(up));
     dn.pressed = true; dn.points = 1u; dn.x = 100u; dn.y = 100u;
     ui_init(&u, 0u);
+    for (i = 0; i < (int)UI_ARM_N; i++) { ui_update(&u, &up, t += 10u); }   /* 固着ガード(§15.4): 離した標本が連続 3 つ続いてから押下を受け付ける */
     ui_update(&u, &dn, t += 10u);
     ui_update(&u, &up, t += 10u);                       /* 押下確定の前に離れた: タップにならない */
     for (i = 0; i < 3; i++) { ui_update(&u, &up, t += 10u); }
@@ -453,10 +454,12 @@ static void test_ui_logic(void)
     for (i = 0; i < 5; i++) { ui_update(&u, &dn, t += 10u); }
     for (i = 0; i < 5; i++) { ui_update(&u, &up, t += 10u); }
     CHECK(!ui_event_pop(&u, &ev));
-    /* 3,000ms を超える押しっぱなしはタップにしない */
+    /* 長押し(1,200ms 以上。§15.4)はタップにせず UI_EV_LONG が 1 回だけ。3,000ms を超えても同じ */
     dn.points = 1u;
     for (i = 0; i < 301; i++) { ui_update(&u, &dn, t += 10u); }
     for (i = 0; i < 5; i++) { ui_update(&u, &up, t += 10u); }
+    CHECK(ui_event_pop(&u, &ev));
+    CHECK_EQ(ev.type, UI_EV_LONG);
     CHECK(!ui_event_pop(&u, &ev));
     /* ちょうど 3,000ms までの押しっぱなしはタップ。連続タップ */
     for (i = 0; i < 2; i++) {

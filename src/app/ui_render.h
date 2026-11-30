@@ -14,7 +14,10 @@ void ui_render(const ui_t *ui, uint8_t *fb);
 /* 時計・天気画面(ui_clock.c。docs/design.md §13.4)。左 480 列の全画素を書く。ui_render は ui->screen が時計・天気のとき、これを呼ぶ */
 void ui_render_clock(const clk_view_t *v, uint8_t *fb);
 
-/* パレット番号 pal_id(ui_pal_id)の 256 エントリー(0xFFRRGGBB)。0 = 株価(ui_pal)、1〜8 = 時計・天気(clk_pal[id - 1])。範囲外は ui_pal */
+/* 輝度調整画面(ui_adj.c。docs/design.md §15.5)。左 480 列の全画素を書く。ui_render は ui->screen が調整画面のとき、これを呼ぶ。APP_BRIGHT = 0 では何もない(呼ばれない) */
+void ui_render_adj(const adj_view_t *v, uint8_t *fb);
+
+/* パレット番号 pal_id(ui_pal_id)の 256 エントリー(0xFFRRGGBB)。0 = 株価(ui_pal)、1〜8 = 時計・天気(clk_pal[id - 1])、9 = 調整画面(adj_pal。APP_BRIGHT = 1 のとき)。範囲外は ui_pal */
 const uint32_t *ui_pal_ptr(uint8_t id);
 
 /* §3.9 の優先順位。表示の決定の試験用に公開 */

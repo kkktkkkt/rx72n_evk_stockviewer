@@ -402,7 +402,7 @@ int main(void)
     }
 
     /* ===== U-H5: コマンド解釈 ===== */
-    TEST("U-H5 applog_cmd_parse: n p s ? d x と その他の全値(+ - は製品から廃止 = NONE)");
+    TEST("U-H5 applog_cmd_parse: n p s ? d x b a + - と その他の全値(8c: a = 調整画面、+ - = 調整画面の選択行の値)");
     {
         int ch, other_nonnone = 0;
         CHECK_EQ(applog_cmd_parse('n'), APPLOG_CMD_NEXT);
@@ -410,8 +410,13 @@ int main(void)
         CHECK_EQ(applog_cmd_parse('s'), APPLOG_CMD_STATE);
         CHECK_EQ(applog_cmd_parse('?'), APPLOG_CMD_HELP);
         CHECK_EQ(applog_cmd_parse('d'), APPLOG_CMD_DEMO);
-        CHECK_EQ(applog_cmd_parse('+'), APPLOG_CMD_NONE);
-        CHECK_EQ(applog_cmd_parse('-'), APPLOG_CMD_NONE);
+        CHECK_EQ(applog_cmd_parse('+'), APPLOG_CMD_UP);          /* 8c: 調整画面の選択行 +5%(試験用。docs/design.md §15.9) */
+        CHECK_EQ(applog_cmd_parse('-'), APPLOG_CMD_DOWN);
+        CHECK_EQ(applog_cmd_parse('a'), APPLOG_CMD_ADJ);         /* 8c: 調整画面を開く / 閉じる */
+        CHECK_EQ(applog_cmd_parse('A'), APPLOG_CMD_NONE);
+        CHECK_EQ(applog_cmd_parse('='), APPLOG_CMD_NONE);        /* + - の隣の記号 */
+        CHECK_EQ(applog_cmd_parse(','), APPLOG_CMD_NONE);
+        CHECK_EQ(applog_cmd_parse('.'), APPLOG_CMD_NONE);
         CHECK_EQ(applog_cmd_parse('D'), APPLOG_CMD_NONE);
         CHECK_EQ(applog_cmd_parse('='), APPLOG_CMD_NONE);
         CHECK_EQ(applog_cmd_parse('_'), APPLOG_CMD_NONE);
@@ -432,7 +437,7 @@ int main(void)
         CHECK_EQ(applog_cmd_parse('1'), APPLOG_CMD_NONE);
         /* -300 .. 600 を総当たり */
         for (ch = -300; ch <= 600; ch++) {
-            if ((ch == 'n') || (ch == 'p') || (ch == 's') || (ch == '?') || (ch == 'd') || (ch == 'x') || (ch == 'b')) { continue; }
+            if ((ch == 'n') || (ch == 'p') || (ch == 's') || (ch == '?') || (ch == 'd') || (ch == 'x') || (ch == 'b') || (ch == 'a') || (ch == '+') || (ch == '-')) { continue; }
             if (applog_cmd_parse(ch) != APPLOG_CMD_NONE) { other_nonnone++; }
         }
         CHECK_EQ(other_nonnone, 0);
@@ -704,6 +709,57 @@ int main(void)
             char c2[APPLOG_LINE_MAX];
             memset(c2, POISON, sizeof c2);
             n = applog_fmt_hw(c2, sz, &hw);
+            if (sz <= len) { if ((n != 0u) || (c2[0] != 0)) { ok = 0; } }
+            else           { if (n != len) { ok = 0; } }
+        }
+        CHECK(ok);
+    }
+
+    TEST("H-B9 applog_fmt_scr_adj / applog_fmt_adj(docs/design.md §15.9): [scr] to=adj pal=9 と [adj] の書式・全 ev x 全 sel・値の範囲・最長の行・小バッファ・不正な名前");
+    {
+        static const char *const evs[8]  = { "enter", "close", "timeout", "minus", "plus", "select", "preview", "state" };
+        static const char *const sels[4] = { "morn", "day", "eve", "night" };
+        char b[APPLOG_LINE_MAX + GUARD], want[160];
+        unsigned e, s2;
+        size_t n, len, sz;
+        int ok = 1;
+
+        n = applog_fmt_scr_adj(b, sizeof b, 581u, 0u, true, 18, 1234u);
+        CHECK_EQ(strcmp(b, "[scr] to=adj pal=9 clk=0941 kind=sun temp=18 tick=1234\r\n"), 0);
+        CHECK_EQ(n, strlen("[scr] to=adj pal=9 clk=0941 kind=sun temp=18 tick=1234\r\n"));
+        n = applog_fmt_scr_adj(b, sizeof b, 0xFFFFu, 7u, false, 0, 0xFFFFFFFFu);
+        CHECK_EQ(strcmp(b, "[scr] to=adj pal=9 clk=none kind=none temp=none tick=4294967295\r\n"), 0);
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_scr_adj(b, sizeof b, 581u, 8u, true, 18, 1u), 0); CHECK_EQ(b[0], 0);
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_scr_adj(b, sizeof b, 581u, 0u, true, 100, 1u), 0); CHECK_EQ(b[0], 0);
+        CHECK_EQ(applog_fmt_scr_adj(NULL, 100u, 581u, 0u, true, 18, 1u), 0);
+        CHECK_EQ(applog_fmt_scr_adj(b, 0u, 581u, 0u, true, 18, 1u), 0);
+        n = applog_fmt_scr(b, sizeof b, true, 9u, 581u, 0u, true, 18, 1u);                  /* applog_fmt_scr の pal は 0〜8 のまま */
+        CHECK_EQ(n, 0);
+        for (e = 0u; e < 8u; e++) {
+            for (s2 = 0u; s2 < 4u; s2++) {
+                n = applog_fmt_adj(b, sizeof b, evs[e], sels[s2], 70u, 100u, 45u, 5u, 123u);
+                (void)snprintf(want, sizeof want, "[adj] ev=%s sel=%s m=70 d=100 e=45 n=5 tick=123\r\n", evs[e], sels[s2]);
+                if ((n != strlen(want)) || (strcmp(b, want) != 0) || !line_ascii_ok(b, n)) { ok = 0; }
+            }
+        }
+        CHECK(ok);
+        n = applog_fmt_adj(b, sizeof b, "preview", "night", 100u, 100u, 100u, 0u, 0xFFFFFFFFu);
+        CHECK_EQ(strcmp(b, "[adj] ev=preview sel=night m=100 d=100 e=100 n=0 tick=4294967295\r\n"), 0);
+        CHECK(strlen("[adj] ev=timeout sel=night m=100 d=100 e=100 n=100 tick=4294967295\r\n") < 100u);
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_adj(b, sizeof b, "open", "day", 1u, 1u, 1u, 1u, 0u), 0); CHECK_EQ(b[0], 0);          /* 名前は決まったものだけ */
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_adj(b, sizeof b, "enter", "noon", 1u, 1u, 1u, 1u, 0u), 0); CHECK_EQ(b[0], 0);
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_adj(b, sizeof b, "enter", "none", 1u, 1u, 1u, 1u, 0u), 0); CHECK_EQ(b[0], 0);       /* sel に none はない */
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_adj(b, sizeof b, "enter", "day", 101u, 1u, 1u, 1u, 0u), 0); CHECK_EQ(b[0], 0);
+        memset(b, POISON, sizeof b); CHECK_EQ(applog_fmt_adj(b, sizeof b, "enter", "day", 1u, 1u, 1u, 255u, 0u), 0); CHECK_EQ(b[0], 0);
+        CHECK_EQ(applog_fmt_adj(b, sizeof b, NULL, "day", 1u, 1u, 1u, 1u, 0u), 0);
+        CHECK_EQ(applog_fmt_adj(b, sizeof b, "enter", NULL, 1u, 1u, 1u, 1u, 0u), 0);
+        CHECK_EQ(applog_fmt_adj(NULL, 10u, "enter", "day", 1u, 1u, 1u, 1u, 0u), 0);
+        CHECK_EQ(applog_fmt_adj(b, 0u, "enter", "day", 1u, 1u, 1u, 1u, 0u), 0);
+        len = applog_fmt_adj(b, sizeof b, "timeout", "night", 100u, 100u, 100u, 100u, 0xFFFFFFFFu);
+        for (sz = 1u; sz <= len + 1u; sz++) {                            /* 小バッファ: 部分行を残さない */
+            char c2[APPLOG_LINE_MAX];
+            memset(c2, POISON, sizeof c2);
+            n = applog_fmt_adj(c2, sz, "timeout", "night", 100u, 100u, 100u, 100u, 0xFFFFFFFFu);
             if (sz <= len) { if ((n != 0u) || (c2[0] != 0)) { ok = 0; } }
             else           { if (n != len) { ok = 0; } }
         }

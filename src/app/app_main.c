@@ -1,4 +1,5 @@
-/* app_main.c - 株価ビュー(docs/design.md §7.2・§13)。取得の結果(stk_ui)を表示(ui_set_view -> ui_render)へつなぐ。時計・天気画面との切り替えは ui_screen_step
+/* app_main.c - 株価ビュー(docs/design.md §7.2・§13・§15)。取得の結果(stk_ui)を表示(ui_set_view -> ui_render)へつなぐ。時計・天気画面との切り替えは ui_screen_step。
+ * 長押し(UI_EV_LONG)で輝度調整画面(UI_SCR_ADJ。§15.5)。調整画面の押下(PRESS / REPEAT)は bright_adj_press へ、時間切れは bright_update の BR_CHG_ADJ_END
  * 起動: app_log_init -> [boot] -> ui_init + 面0に描画 -> lcd_init -> touch_init -> 10msタイマ -> [perf] -> wx_init -> ループ
  * ループ: app_log_poll -> 反映待ちの完了確認 -> (10msごと)[hb]/[err]/UART1文字/touch/stk_ui -> ui_set_view/ui_update/[ev]+更新要求 -> wx_poll(APP_WX_PRODUCT) -> 描画(裏面 -> 入れ替え)
  * 表示の入力: APP_STK_PREVIEW = 1 は決まった 8 状態、APP_CLK_PREVIEW = 1 / 2 は決まった株価 + 時計・天気(§13.2)、APP_WX_PRODUCT = 1 は取得の結果(stk_ui)、どれも 0 は「起動中・オフライン」のまま。
@@ -79,6 +80,7 @@ static bool           s_rxerr_sent;
 static bright_t s_br;
 static uint16_t s_br_clk = STK_NONE16;          /* [bl] の clk 用(直近の bright_update に渡した時刻) */
 static bool     s_bl_ok;                        /* lcd_init と lcd_bl_start が成功した(失敗のとき lcd_bl_set を呼ばない) */
+static uint8_t  s_adj_btn = (uint8_t)ADJ_BTN_NONE;   /* 調整画面で押下確定したボタン番号(離れるまでの押下表示に使う) */
 #endif
 
 static void tick_callback(void *pdata)
@@ -155,6 +157,10 @@ static void log_scr(uint8_t pal)
 {
     const clk_view_t *c = &s_ui.cview;
 
+    if (s_ui.screen == (uint8_t)UI_SCR_ADJ) {      /* [scr] to=adj pal=9(§15.9) */
+        emit(applog_fmt_scr_adj(s_line, sizeof(s_line), c->clock_min, clk_view_kind(c), c->have != 0u, c->temp, g_app_dbg.tick));
+        return;
+    }
     emit(applog_fmt_scr(s_line, sizeof(s_line), s_ui.screen == (uint8_t)UI_SCR_CLOCK, pal, c->clock_min,
                         clk_view_kind(c), c->have != 0u, c->temp, g_app_dbg.tick));
 }
@@ -201,11 +207,84 @@ static void log_hw(void)
     emit(applog_fmt_hw(s_line, sizeof(s_line), &hw));
 }
 
-/* 8b: bright_update の結果を反映する。cur が変われば lcd_bl_set、目標が変われば [bl]、なめらかな変化が終われば [bl cause=reach] */
-static void bright_apply(uint8_t chg)
+/* 8c: [adj] を 1 行(状態 = s_br。ev = adj_ev_t)。m d e n = 朝・昼・夕・夜の設定値 */
+static void log_adj(uint8_t ev)
+{
+    emit(applog_fmt_adj(s_line, sizeof(s_line), bright_adj_ev_name(ev), bright_slot_name(s_br.sel), s_br.val[0], s_br.val[1], s_br.val[2], s_br.val[3], g_app_dbg.tick));
+}
+
+/* 8c: 調整画面を開く(長押し・UART a)。すでに開いていれば何もしない。選択行 = 今の時間帯(未同期は昼) */
+static void adj_open(uint32_t now_ms)
+{
+    if (s_ui.screen == (uint8_t)UI_SCR_ADJ) {
+        return;
+    }
+    bright_adj_enter(&s_br, now_ms);
+    ui_set_screen(&s_ui, (uint8_t)UI_SCR_ADJ, now_ms);
+    s_adj_btn = (uint8_t)ADJ_BTN_NONE;
+    log_adj((uint8_t)ADJ_EV_ENTER);
+}
+
+/* 8c: 調整画面を閉じた後(bright_core 側は閉じ済み)。株価画面へ戻す(切り替えタイマは最初から。更新要求にはしない)。ev = ADJ_EV_CLOSE / ADJ_EV_TIMEOUT */
+static void adj_close(uint32_t now_ms, uint8_t ev)
+{
+    ui_set_screen(&s_ui, (uint8_t)UI_SCR_STOCK, now_ms);
+    s_adj_btn = (uint8_t)ADJ_BTN_NONE;
+    log_adj(ev);
+}
+
+/* 8c: bright_adj_press / bright_adj_next の結果を [adj] にする(NONE = 変わらなかった = 行なし。CLOSE は呼び出し側が adj_close) */
+static void adj_result(uint8_t ev)
+{
+    if (ev != (uint8_t)ADJ_EV_NONE) {
+        log_adj(ev);
+    }
+}
+
+/* 8c: ui_logic のイベント。LONG = 調整画面へ、PRESS / REPEAT = 押した場所のボタンの操作(タップ = 更新要求は tick_step が見る) */
+static void adj_event(const ui_ev_t *e, uint32_t now_ms)
+{
+    uint8_t btn, ev;
+
+    if (e->type == (uint8_t)UI_EV_LONG) {
+        adj_open(now_ms);
+    } else if ((e->type == (uint8_t)UI_EV_PRESS) || (e->type == (uint8_t)UI_EV_REPEAT)) {
+        btn = bright_adj_hit(e->x, e->y);
+        if (e->type == (uint8_t)UI_EV_PRESS) {
+            s_adj_btn = btn;
+        }
+        ev = bright_adj_press(&s_br, btn, now_ms);
+        if (ev == (uint8_t)ADJ_EV_CLOSE) {
+            adj_close(now_ms, ev);
+        } else {
+            adj_result(ev);
+        }
+    } else {
+        /* TAP など */
+    }
+}
+
+/* 8c: 調整画面の表示値(設定値・今の時間帯・選択行・プレビュー + 押している間のボタン)を ui へ渡す */
+static void adj_view_step(void)
+{
+    adj_view_t av;
+
+    bright_adj_view(&s_br, &av);
+    if (ui_touch_down(&s_ui) && (s_adj_btn <= (uint8_t)ADJ_BTN_BACK)) {
+        av.pressed = s_adj_btn;
+    }
+    ui_set_adj(&s_ui, &av);
+}
+
+/* 8b: bright_update の結果を反映する。cur が変われば lcd_bl_set、目標が変われば [bl]、なめらかな変化が終われば [bl cause=reach]。
+ * 8c: 調整画面が操作なしで閉じたら(BR_CHG_ADJ_END)株価画面へ戻して [adj] ev=timeout */
+static void bright_apply(uint8_t chg, uint32_t now_ms)
 {
     if (((chg & BR_CHG_CUR) != 0u) && s_bl_ok) {
         lcd_bl_set(s_br.cur);
+    }
+    if ((chg & BR_CHG_ADJ_END) != 0u) {
+        adj_close(now_ms, (uint8_t)ADJ_EV_TIMEOUT);
     }
     if ((chg & BR_CHG_TARGET) != 0u) {
         log_bl(s_br.cause);
@@ -216,7 +295,7 @@ static void bright_apply(uint8_t chg)
 }
 #endif
 
-/* 受信コマンド(1 tick に1文字): x = 更新(タップと同じ)、s ? は応答。それ以外(n p d を含む)は無視(設計 §7.3) */
+/* 受信コマンド(1 tick に1文字): x = 更新(タップと同じ)、s ? は応答、b a n + - は輝度の試験用(§15.9。n + - は調整画面の間だけ)。それ以外(p d を含む)は無視(設計 §7.3) */
 static void uart_command(uint32_t now_ms)
 {
     int ch = app_log_getc();
@@ -226,9 +305,20 @@ static void uart_command(uint32_t now_ms)
         return;
     }
     switch (applog_cmd_parse(ch)) {
-    case APPLOG_CMD_WX:    ui_tap_inject(&s_ui, UI_SRC_UART); break;     /* 更新の仮想タップ。取得は UI_EV_TAP を見て tick_step が行う */
+    case APPLOG_CMD_WX:    ui_tap_inject(&s_ui, UI_SRC_UART); break;     /* 更新の仮想タップ(調整画面の間は ui_logic が捨てる)。取得は UI_EV_TAP を見て tick_step が行う */
 #if APP_BRIGHT
     case APPLOG_CMD_BL:    bright_force_next(&s_br); break;              /* 試験用。次の bright_update(同じ tick)で [bl cause=uart] */
+    case APPLOG_CMD_ADJ:                                                 /* 試験用: 調整画面を開く / 閉じる */
+        if (s_ui.screen == (uint8_t)UI_SCR_ADJ) {
+            bright_adj_leave(&s_br, now_ms);
+            adj_close(now_ms, (uint8_t)ADJ_EV_CLOSE);
+        } else {
+            adj_open(now_ms);
+        }
+        break;
+    case APPLOG_CMD_NEXT:  adj_result(bright_adj_next(&s_br, now_ms)); break;     /* 調整画面の間だけ: 選択行を次へ(ほかは bright_core が NONE を返す) */
+    case APPLOG_CMD_UP:    adj_result(bright_adj_press(&s_br, (uint8_t)(ADJ_BTN_PLUS0 + s_br.sel), now_ms)); break;     /* 選択行 +5% */
+    case APPLOG_CMD_DOWN:  adj_result(bright_adj_press(&s_br, (uint8_t)(ADJ_BTN_MINUS0 + s_br.sel), now_ms)); break;    /* 選択行 -5% */
 #endif
     case APPLOG_CMD_STATE:
         log_state("st", true);
@@ -240,6 +330,7 @@ static void uart_command(uint32_t now_ms)
 #endif
 #if APP_BRIGHT
         log_bl((uint8_t)BRIGHT_C_STATE);
+        log_adj((uint8_t)ADJ_EV_STATE);
         log_hw();
 #endif
         break;
@@ -308,7 +399,7 @@ static void tick_step(uint32_t now, uint32_t *last_hb, uint32_t *last_uf, bool t
 #if APP_WX_PRODUCT
     s_br_clk = s_view.clock_min;
 #endif
-    bright_apply(bright_update(&s_br, now_ms, s_br_clk));
+    bright_apply(bright_update(&s_br, now_ms, s_br_clk), now_ms);
 #endif
     ui_update(&s_ui, real, now_ms);
 #if (!APP_STK_PREVIEW) && (APP_CLK_PREVIEW != 1)
@@ -317,10 +408,18 @@ static void tick_step(uint32_t now, uint32_t *last_hb, uint32_t *last_uf, bool t
     g_app_dbg.scr = s_ui.screen;     /* [hb] の scr(製品では 0 = 株価、1 = 時計・天気) */
     while (ui_event_pop(&s_ui, &ev)) {
         log_event(&ev);
+#if APP_BRIGHT
+        adj_event(&ev, now_ms);      /* 長押し = 調整画面、調整画面の押下 */
+#endif
 #if APP_WX_PRODUCT
-        (void)wx_request((ev.src == (uint8_t)UI_SRC_TOUCH) ? WX_SRC_TOUCH : WX_SRC_UART, now_ms);   /* タップ = 更新 */
+        if (ev.type == (uint8_t)UI_EV_TAP) {
+            (void)wx_request((ev.src == (uint8_t)UI_SRC_TOUCH) ? WX_SRC_TOUCH : WX_SRC_UART, now_ms);   /* タップ = 更新 */
+        }
 #endif
     }
+#if APP_BRIGHT
+    adj_view_step();
+#endif
     if (applog_due(now, *last_uf, APP_HB_TICKS) != 0) {
         *last_uf = now;
         g_app_dbg.uf += lcd_underflow_poll();

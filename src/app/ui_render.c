@@ -4,6 +4,7 @@
 #include "gfx.h"
 #include "ui_assets.h"
 #include "clk_assets.h"
+#include "adj_assets.h"
 #include "stk_core.h"
 #include "ui_render.h"
 
@@ -159,6 +160,11 @@ static void draw_row(uint8_t *fb, const stk_row_t *r, uint8_t row, uint8_t dir)
 
 const uint32_t *ui_pal_ptr(uint8_t id)
 {
+#if APP_BRIGHT
+    if (id == (uint8_t)ADJ_PAL_ID) {
+        return adj_pal;
+    }
+#endif
     return ((id >= 1u) && (id <= (uint8_t)CLK_KINDS)) ? clk_pal[id - 1u] : ui_pal;
 }
 
@@ -169,6 +175,12 @@ void ui_render(const ui_t *ui, uint8_t *fb)
     char buf[8];
     uint8_t i;
 
+#if APP_BRIGHT
+    if (ui->screen == (uint8_t)UI_SCR_ADJ) {                                                     /* 輝度調整画面(§15.5) */
+        ui_render_adj(&ui->aview, fb);
+        return;
+    }
+#endif
     if (ui->screen == (uint8_t)UI_SCR_CLOCK) {                                                   /* 時計・天気画面(§13.3)。株価の描画は変えない */
         ui_render_clock(&ui->cview, fb);
         return;

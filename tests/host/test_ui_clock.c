@@ -306,7 +306,8 @@ static void test_palette(void)
         CHECK(ui_pal_ptr((uint8_t)(1u + k)) == clk_pal[k]);
     }
     CHECK(ui_pal_ptr(0u) == ui_pal);
-    CHECK(ui_pal_ptr(9u) == ui_pal);
+    CHECK(ui_pal_ptr(9u) == adj_pal);                 /* 8c: 9 = 調整画面(APP_BRIGHT = 1。test_ui_adj.c) */
+    CHECK(ui_pal_ptr(10u) == ui_pal);
     CHECK(ui_pal_ptr(255u) == ui_pal);
 }
 

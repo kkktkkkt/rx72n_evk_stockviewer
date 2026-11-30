@@ -183,7 +183,8 @@ size_t applog_fmt_perf(char *buf, size_t size, uint32_t n, uint32_t copy_us, uin
                                    (unsigned long)slide_us));
 }
 
-size_t applog_fmt_scr(char *buf, size_t size, bool to_clock, uint8_t pal, uint16_t clk_min, uint8_t kind, bool have, int8_t temp, uint32_t tick)
+/* [scr] の本体。to = "stock" / "clock" / "adj"、pal = 出す番号 */
+static size_t fmt_scr(char *buf, size_t size, const char *to, unsigned pal, uint16_t clk_min, uint8_t kind, bool have, int8_t temp, uint32_t tick)
 {
     static const char *const names[8] = { "sun", "partly", "cloud", "fog", "rain", "snow", "thunder", "unknown" };
     size_t pos = 0u;
@@ -191,10 +192,10 @@ size_t applog_fmt_scr(char *buf, size_t size, bool to_clock, uint8_t pal, uint16
     if (!arg_ok(buf, size)) {
         return 0u;
     }
-    if ((pal > 8u) || (have && ((kind > 7u) || (temp < -99) || (temp > 99)))) {
+    if (have && ((kind > 7u) || (temp < -99) || (temp > 99))) {
         return 0u;
     }
-    if (!adv(snprintf(buf, size, "[scr] to=%s pal=%u", to_clock ? "clock" : "stock", to_clock ? (unsigned)pal : 0u), size, &pos)) {
+    if (!adv(snprintf(buf, size, "[scr] to=%s pal=%u", to, pal), size, &pos)) {
         return fin(buf, size, 0);
     }
     if (clk_min > 1439u) {
@@ -215,6 +216,19 @@ size_t applog_fmt_scr(char *buf, size_t size, bool to_clock, uint8_t pal, uint16
         return fin(buf, size, 0);
     }
     return pos;
+}
+
+size_t applog_fmt_scr(char *buf, size_t size, bool to_clock, uint8_t pal, uint16_t clk_min, uint8_t kind, bool have, int8_t temp, uint32_t tick)
+{
+    if (!arg_ok(buf, size) || (pal > 8u)) {
+        return 0u;
+    }
+    return fmt_scr(buf, size, to_clock ? "clock" : "stock", to_clock ? (unsigned)pal : 0u, clk_min, kind, have, temp, tick);
+}
+
+size_t applog_fmt_scr_adj(char *buf, size_t size, uint16_t clk_min, uint8_t kind, bool have, int8_t temp, uint32_t tick)
+{
+    return fmt_scr(buf, size, "adj", 9u, clk_min, kind, have, temp, tick);
 }
 
 /* 名前の表の中の添字(なければ n) */
@@ -260,6 +274,27 @@ size_t applog_fmt_bl(char *buf, size_t size, const char *mode, const char *cause
                                    modes[mi], causes[ci], (unsigned)pct, (unsigned)cur, slots[si], clk, (unsigned long)tick));
 }
 
+size_t applog_fmt_adj(char *buf, size_t size, const char *ev, const char *sel, uint8_t m, uint8_t d, uint8_t e, uint8_t n, uint32_t tick)
+{
+    static const char *const evs[8]  = { "enter", "close", "timeout", "minus", "plus", "select", "preview", "state" };
+    static const char *const sels[4] = { "morn", "day", "eve", "night" };
+    unsigned ei, si;
+
+    if (!arg_ok(buf, size)) {
+        return 0u;
+    }
+    if ((ev == NULL) || (sel == NULL)) {
+        return fin(buf, size, 0);
+    }
+    ei = name_idx(evs, 8u, ev);
+    si = name_idx(sels, 4u, sel);
+    if ((ei > 7u) || (si > 3u) || (m > 100u) || (d > 100u) || (e > 100u) || (n > 100u)) {
+        return fin(buf, size, 0);
+    }
+    return fin(buf, size, snprintf(buf, size, "[adj] ev=%s sel=%s m=%u d=%u e=%u n=%u tick=%lu\r\n",
+                                   evs[ei], sels[si], (unsigned)m, (unsigned)d, (unsigned)e, (unsigned)n, (unsigned long)tick));
+}
+
 size_t applog_fmt_hw(char *buf, size_t size, const applog_hw_t *hw)
 {
     if (!arg_ok(buf, size) || (hw == NULL)) {
@@ -300,6 +335,9 @@ applog_cmd_t applog_cmd_parse(int ch)
     case 'd': return APPLOG_CMD_DEMO;
     case 'x': return APPLOG_CMD_WX;
     case 'b': return APPLOG_CMD_BL;
+    case 'a': return APPLOG_CMD_ADJ;
+    case '+': return APPLOG_CMD_UP;
+    case '-': return APPLOG_CMD_DOWN;
     default:  return APPLOG_CMD_NONE;
     }
 }

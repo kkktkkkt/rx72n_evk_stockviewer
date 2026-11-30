@@ -556,6 +556,164 @@ int main(void)
     TEST_REPORT("test_app_main(輝度)");
 }
 
+/* ================================================================ 8c 輝度調整画面(製品 + 時刻の注入。docs/design.md §15.5・§15.9・§15.10 の H-B4〜H-B6・U-B4・U-B6・U-B7 の結合)。
+ * adj = 通常の流れ(UART a n + - / 長押し / 「−」の押し続け / 確認 / 戻る / 時間切れ / 自動切り替えの停止と復帰 / 更新要求なし)、adjstuck = 起動時から押下が固着 */
+#elif defined(T_ADJ)
+
+static nav_sample_t g_tpa[8000];
+
+static void adj_tick(uint32_t t)
+{
+    if (t == 50u) {
+        g_stk.clock_min = 720u;                                /* 12:00 = 昼 */
+        g_clk.clock_min = 720u; g_clk.have = 1u; g_clk.kind = (uint8_t)CLK_SUN; g_clk.temp = 18; g_clk.mon = 11u; g_clk.day = 30u; g_clk.wday = 1u;   /* 時計・天気画面も使える */
+    }
+}
+
+static bool has(const char *s) { return find_line(s, 0) >= 0; }
+
+static unsigned tick_of(const char *prefix, unsigned from)    /* prefix の行の tick= の値(なければ 0xFFFFFFFF) */
+{
+    int at = find_line(prefix, from);
+    const char *tk;
+    return (at < 0) ? 0xFFFFFFFFu : (((tk = strstr(g_lines[at], "tick=")) != NULL) ? (unsigned)strtoul(tk + 5, NULL, 10) : 0xFFFFFFFFu);
+}
+
+int main(void)
+{
+    stk_view_t v;
+    unsigned i, adj_flips;
+    int at_close;
+
+    memset(&v, 0, sizeof v);
+    v.net = STK_NET_ON; v.have_any = 1u; v.clock_min = (uint16_t)STK_NONE16; v.upd_min = 552u;
+    v.row[0].have = 1u; v.row[0].price_x100 = 243300; v.row[0].diff_x100 = 5500; v.row[0].pct_bp = 231; v.row[0].mkt = STK_MKT_TRADING;
+    g_stk = v;
+    for (i = 0u; i < 8000u; i++) { g_tpa[i].pressed = false; g_tpa[i].points = 0u; g_tpa[i].x = 100u; g_tpa[i].y = 100u; }
+    g_touch_script = g_tpa; g_touch_n = 8000u; g_touch_t0 = 0u;
+    g_on_tick = adj_tick;
+    memset(g_fb, 0xCC, sizeof g_fb);
+
+#ifndef T_ADJ_STUCK
+    {
+        static const cmd_t cmds[] = {
+            { 100u, 'a' },                                     /* 開く */
+            { 200u, 'n' }, { 210u, '+' }, { 220u, '-' }, { 230u, 'n' }, { 240u, '-' }, { 250u, '-' }, { 260u, '+' }, { 270u, 'n' }, { 280u, 'n' },
+            { 800u, 'x' },                                     /* 調整画面の間の x は無視 */
+            { 2900u, 's' },                                    /* 閉じた後の s */
+        };
+        for (i = 400u; i <= 500u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 180u; g_tpa[i].y = 130u; }     /* 行 1(昼)の「−」を 1.01 秒 */
+        for (i = 700u; i <= 701u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 300u; g_tpa[i].y = 20u; }       /* 確認 */
+        for (i = 1300u; i <= 1301u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 400u; g_tpa[i].y = 20u; }    /* 戻る */
+        for (i = 1500u; i <= 1501u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 100u; g_tpa[i].y = 100u; }   /* 株価画面のタップ(更新要求) */
+        for (i = 3000u; i <= 3129u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 100u; g_tpa[i].y = 100u; }   /* 1.3 秒の長押し */
+        g_cmds = cmds; g_ncmds = sizeof cmds / sizeof cmds[0];
+        run(6500u);
+
+        TEST("8c UART a(tick 100): [adj] ev=enter sel=day(今の時間帯 = 昼)+ [bl] cause=adj + [scr] to=adj pal=9。入ってから戻るまで自動切り替え([scr] to=clock)が出ない");
+        check_boot_lines();
+        CHECK(has("[adj] ev=enter sel=day m=70 d=100 e=45 n=5 tick=100\r\n"));
+        CHECK(has("[bl] mode=on cause=adj pct=100 cur=100 slot=day clk=1200 tick=100\r\n"));
+        CHECK(has("[scr] to=adj pal=9 clk=1200 kind=sun temp=18 tick="));
+        at_close = find_line("[adj] ev=close", 0);
+        CHECK(at_close > 0);
+        CHECK(find_line("[scr] to=clock", 0) < 0 || find_line("[scr] to=clock", 0) > at_close);        /* 調整中は切り替えない */
+        CHECK_EQ(s_br.adj, 0);
+
+        TEST("8c UART n + -(tick 200〜280): 選択行が 昼 → 夕 → 夜 → 朝 → 昼 と回り、+ - は選択行を 5%。下限(夜 0%)で変わらない - は行を出さない。[bl cause=adj] は即時(cur = pct)");
+        CHECK(has("[adj] ev=select sel=eve m=70 d=100 e=45 n=5 tick=200\r\n"));
+        CHECK(has("[bl] mode=dim cause=adj pct=45 cur=45 slot=day clk=1200 tick=200\r\n"));
+        CHECK(has("[adj] ev=plus sel=eve m=70 d=100 e=50 n=5 tick=210\r\n"));
+        CHECK(has("[adj] ev=minus sel=eve m=70 d=100 e=45 n=5 tick=220\r\n"));
+        CHECK(has("[adj] ev=select sel=night m=70 d=100 e=45 n=5 tick=230\r\n"));
+        CHECK(has("[adj] ev=minus sel=night m=70 d=100 e=45 n=0 tick=240\r\n"));
+        CHECK(has("[bl] mode=dim cause=adj pct=20 cur=20 slot=day clk=1200 tick=240\r\n"));        /* 夜 0% でも調整中は最低 20% */
+        CHECK_EQ(tick_of("[adj] ev=minus sel=night m=70 d=100 e=45 n=0 tick=250", 0), 0xFFFFFFFFu);  /* 下限: 行なし */
+        CHECK(has("[adj] ev=plus sel=night m=70 d=100 e=45 n=5 tick=260\r\n"));
+        CHECK(has("[adj] ev=select sel=morn m=70 d=100 e=45 n=5 tick=270\r\n"));
+        CHECK(has("[adj] ev=select sel=day m=70 d=100 e=45 n=5 tick=280\r\n"));
+
+        TEST("8c 「−」の押し続け(tick 400〜500。行 1 = 昼): 押下確定(tick 401)で 1 回、500ms 後(tick 451)から 200ms ごと(471・491)= 合計 4 回で 100 → 95 → 90 → 85 → 80");
+        CHECK(has("[adj] ev=minus sel=day m=70 d=95 e=45 n=5 tick=401\r\n"));
+        CHECK(has("[adj] ev=minus sel=day m=70 d=90 e=45 n=5 tick=451\r\n"));
+        CHECK(has("[adj] ev=minus sel=day m=70 d=85 e=45 n=5 tick=471\r\n"));
+        CHECK(has("[adj] ev=minus sel=day m=70 d=80 e=45 n=5 tick=491\r\n"));
+        CHECK_EQ(count_prefix("[adj] ev=minus sel=day"), 4);
+        CHECK(has("[bl] mode=dim cause=adj pct=80 cur=80 slot=day clk=1200 tick=492\r\n"));        /* 押下のイベントは tick の終わりに処理するので、[bl] は次の tick */
+        CHECK_EQ(count_prefix("[ev] btn=tap src=touch\r\n"), 1);                                    /* 調整中のタップは出ない(出るのは tick 1500 の 1 回だけ) */
+
+        TEST("8c 確認(tick 701): [adj] ev=preview + [bl] cause=prev(選択行の値)。5 秒後(tick 1201)に cause=prev でもう一度。調整中の x(tick 800)は更新要求にならない");
+        CHECK(has("[adj] ev=preview sel=day m=70 d=80 e=45 n=5 tick=701\r\n"));
+        CHECK(has("[bl] mode=dim cause=prev pct=80 cur=80 slot=day clk=1200 tick=702\r\n"));
+        CHECK(has("[bl] mode=dim cause=prev pct=80 cur=80 slot=day clk=1200 tick=1201\r\n"));
+        CHECK_EQ(count_prefix("[ev] btn=tap src=uart\r\n"), 0);
+
+        TEST("8c 戻る(tick 1301): [adj] ev=close + [scr] to=stock pal=0。[bl] cause=adj で目標が昼の 80% へ(cur はなめらか = 即時に変わらない)。設定値は残る");
+        CHECK(has("[adj] ev=close sel=day m=70 d=80 e=45 n=5 tick=1301\r\n"));
+        CHECK(has("[scr] to=stock pal=0 clk=1200 kind=sun temp=18 tick=1301\r\n") || has("[scr] to=stock pal=0 clk=1200 kind=sun temp=18 tick=1302\r\n"));
+        CHECK(count_prefix("[adj] ev=close") == 1);
+        CHECK(s_br.val[1] == 80 && s_br.val[0] == 70 && s_br.val[2] == 45 && s_br.val[3] == 5);
+
+        TEST("8c 閉じた後: 株価画面のタップ(tick 1500)は更新要求になる(wx_request 1 回)。自動切り替えが戻る(最後のタップ tick 1504 から 10 秒後 = tick 2504 に [scr] to=clock)");
+        CHECK_EQ(g_n_req, 1);
+        CHECK_EQ(g_req_src[0], WX_SRC_TOUCH);
+        CHECK(has("[ev] btn=tap src=touch\r\n"));
+        CHECK(has("[scr] to=clock pal=1 clk=1200 kind=sun temp=18 tick=2504\r\n"));
+
+        TEST("8c 長押し(tick 3000〜3129。押下確定 3001 + 1,200ms = tick 3121): [adj] ev=enter。押し続けても PRESS が出ない(離すまで)。操作なしで 30,000ms 後(tick 6121)に [adj] ev=timeout + [scr] to=stock");
+        CHECK(has("[adj] ev=enter sel=day m=70 d=80 e=45 n=5 tick=3121\r\n"));
+        CHECK_EQ(count_prefix("[adj] ev=enter"), 2);                                                 /* tick 100 と 3121 */
+        CHECK(has("[adj] ev=timeout sel=day m=70 d=80 e=45 n=5 tick=6121\r\n"));
+        CHECK(has("[bl] mode=dim cause=adj pct=80 cur=80 slot=day clk=1200 tick=6121\r\n"));
+        {
+            unsigned t_enter2 = tick_of("[adj] ev=enter sel=day m=70 d=80 e=45 n=5 tick=3121", 0);
+            int a2 = find_line("[adj] ev=enter sel=day m=70 d=80 e=45 n=5 tick=3121", 0);
+            CHECK_EQ(t_enter2, 3121u);
+            CHECK(find_line("[scr] to=clock", (unsigned)a2) < 0);                                      /* 2 回目の調整中も切り替えない */
+            CHECK(find_line("[scr] to=stock", (unsigned)a2) > a2);                                     /* 時間切れで株価へ */
+        }
+        CHECK_EQ(s_ui.screen, UI_SCR_STOCK);
+
+        TEST("8c s(tick 2900): [adj] ev=state が [bl] state の次・[hw] の前に 1 行。ほか: [err] なし・drop なし・取得は止まらない・調整中の更新要求なし");
+        {
+            int b0 = find_line("[bl] mode=on cause=state", 0), a0 = find_line("[adj] ev=state", 0), h0 = find_line("[hw] ", 0);
+            if (b0 < 0) { b0 = find_line("[bl] mode=dim cause=state", 0); }
+            CHECK(b0 > 0); CHECK(a0 == b0 + 1); CHECK(h0 == a0 + 1);
+            CHECK(has("[adj] ev=state sel=day m=70 d=80 e=45 n=5 tick=2900\r\n"));
+        }
+        CHECK_EQ(count_prefix("[err] "), 0);
+        CHECK_EQ(g_drops, 0);
+        CHECK_EQ(g_n_wx_poll, g_iter - 1u);
+        CHECK_EQ(g_n_req, 1);
+
+        TEST("8c パレット: 調整画面へ入れ替えるときだけ lcd_flip_pal(adj_pal)。同じパレットで lcd_flip_pal を呼び直さない(§13.2 の 4)。入れ替えの前後で表示中のパレットが違う");
+        adj_flips = 0u;
+        for (i = 0u; (i < g_flip_n) && (i < sizeof g_flip_pal_log / sizeof g_flip_pal_log[0]); i++) { if (g_flip_pal_log[i] == adj_pal) { adj_flips++; } }
+        CHECK(adj_flips >= 1u);                                                                      /* 調整画面へ入るたび(最初の 1 回のあとの redraw は lcd_flip)。2 回入る */
+        CHECK_EQ(adj_flips, 2);
+        CHECK_EQ(g_n_pal_same, 0);
+        CHECK(count_prefix("[scr] to=adj pal=9") > 10u);                                              /* 値が変わるたびに描き直して 1 行 */
+    }
+#else
+    {
+        for (i = 0u; i < 2000u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 100u; g_tpa[i].y = 100u; }        /* 起動から 20 秒の固着(LCD に物が触れている) */
+        for (i = 2100u; i <= 2229u; i++) { g_tpa[i].pressed = true; g_tpa[i].points = 1u; g_tpa[i].x = 100u; g_tpa[i].y = 100u; }  /* その後の本物の長押し(確定 2101 + 120 = tick 2221) */
+        run(2500u);
+
+        TEST("8c 固着ガード: 起動から押下が続いて(tick 0〜1999)も、タップ・長押し・調整画面が出ない([adj] なし・[ev] なし・更新要求なし)。離した後の長押しは tick 2221 で入る");
+        check_boot_lines();
+        CHECK_EQ(count_prefix("[adj] "), 1);
+        CHECK(has("[adj] ev=enter sel=day m=70 d=100 e=45 n=5 tick=2221\r\n"));
+        CHECK_EQ(count_prefix("[ev] btn="), 0);
+        CHECK_EQ(g_n_req, 0);
+        CHECK_EQ(s_ui.screen, UI_SCR_ADJ);
+        CHECK_EQ(g_drops, 0);
+        CHECK_EQ(count_prefix("[err] "), 0);
+    }
+#endif
+    TEST_REPORT("test_app_main(8c 調整画面)");
+}
+
 /* ================================================================ 製品(APP_WX = 1) */
 #elif APP_WX_PRODUCT
 

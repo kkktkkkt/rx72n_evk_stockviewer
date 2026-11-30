@@ -787,3 +787,41 @@ cd D:\workspace\rx72n\rx72n_gcc
 ### 注意(ランナーの結果について)
 - 今回の `152155-build` ジョブは、ランナーが `ELFが見つからない` と報告したが、実際は 3 秒後に ELF が生成された。ランナーの結果は all 段の完了を待っていない可能性がある。**当面のビルドは `tools\build.ps1 -Mode Headless` の直接実行でログを取る**(ログが全段そろう)。ランナーの待ち方の修正は別途(デバッグ担当・コーダーへ依頼が要る場合は報告)。
 - 書込み・実機操作は未実施。`wifi_sw.h` は未変更。ランナーは起動したまま。
+
+## 追記: 2026-11-30 19:47〜19:49 (JST) Phase 8c(長押しと LCD 輝度調整画面: `ui_adj.c` `adj_data.c` 新規)の既定構成 clean ビルド(ビルド担当)
+
+前提: e2studio / e2studioc / make のプロセス無し。`jobs/runner.alive` は 19:47 と新しい(ランナーは今回使わず、`tools\build.ps1 -Mode Headless` を直接実行)。`src/app/wifi_sw.h` は未変更(`APP_BRIGHT` = (1)(81 行目)、`APP_WX` = (1)、`APP_WX_WEATHER` = (1)、試験スイッチ `APP_STK_FAULT`・`APP_STK_BADAP`・`APP_CLK_PREVIEW`・`APP_STK_PREVIEW`・`APP_WIFI_TEST`・`APP_WIFI_AUTOSTART` = (0))。`wifi_secret.h` は開いていない・内容を出していない。書込み・実機操作・COM・gdb・rfp-cli は**未実施**。製品コードは変更していない。
+
+| 時刻(JST) | コマンド | 結果 | 備考 |
+|---|---|---|---|
+| 19:47:50〜19:48:17 | `powershell -File tools\build.ps1 -Mode Headless -Clean -TimeoutSec 600`(ログ = `jobs\b2\clean-build.log`、26.7 秒) | exit 0。clean 段は `0 errors, 0 warnings` | all 段は `src/smc_gen` の既知の警告 2 件のみ。ただし all 段の `Build Finished` 行はログに出ない(スクリプトは `ELFが見つからない` の WARNING を出した。ELF は 19:48:23 に生成済みで、スクリプトの確認が ELF の生成より早かったと見られる。**スクリプトの待ち方の誤検知**) |
+| 19:48:30 | `make -C HardwareDebug all`(make は `com.renesas.ide.exttools.gnumake...\mk\make.exe`、PATH に 14.2 の bin を前置) | exit 0。再ビルドなし(`rx-elf-size` のみ) | ELF が最新であることを確認(all 段の完了の裏取り) |
+
+### 再生成された makefile
+- 再生成された `HardwareDebug\src\app\subdir.mk` に `adj_data.c` `ui_adj.c` が入っている。`adj_data.o` `ui_adj.o` が 19:48 に生成済み。`ui_strips.o` `wifi_at.o` `wx_core.o` も含む。
+
+### 警告・エラー
+- `0 errors`。`src/app/` の警告は **0 件**(`-Wstack-usage` の警告も無し)。
+- 警告 2 件は既知の smc_gen(`-Wstack-usage=100` 非対応): `src/smc_gen/r_bsp/mcu/all/r_bsp_common.c:105` `delay_wait`、`src/smc_gen/r_bsp/mcu/all/r_rx_intrinsic_functions.c:347` `R_BSP_ChangeToUserMode`。
+- 従来どおりの llvm manifest のエラー行(`Managed Build system manifest file error`)は影響なし。
+
+### 成果物(`HardwareDebug\rx72n_stockview.elf` / `.mot` / `.map`。`jobs\artifacts\` へコピー)
+| 項目 | 値 | 前回 B1(2026-11-30 15:24、Phase 8b) | 差 |
+|---|---|---|---|
+| `rx72n_stockview.elf` | 2,067,632 バイト | 2,014,084 | +53,548(デバッグ情報を含む) |
+| `rx72n_stockview.mot` | 1,973,098 バイト | 1,932,130 | +40,968 |
+| `rx-elf-size` text / data / bss | **654,764 / 2,880 / 22,716** | 641,104 / 2,880 / 22,716 | text **+13,660**、data 0、bss 0 |
+| ROM(text + data) | 657,644 | 643,984 | +13,660 |
+
+- 上限との比較: ROM 設計見積 +13.7KB(約 13,700)に対し +13,660 で一致。`.bss` は +0(見積 +68 以内)。
+- 保存先: `jobs\artifacts\B2-product.elf`(2,067,632 バイト)、`B2-product.mot`(1,973,098 バイト)、`B2-product.map`(333,665 バイト)。ビルドログ = `jobs\b2\clean-build.log`。make の出力はファイルに残していない(exit 0 と `rx-elf-size` の結果のみ確認)。`jobs/` は git 管理外。ELF/MOT/MAP には Wi-Fi の設定(SSID・パスワード)が入りうるので `jobs\artifacts\` の外へ出さない。
+
+### シンボルの確認(`rx-elf-nm`。`D:\Renesas\GNURX\GCC_fo_ Renesas_RX_14.2.0.202607-GNURX-ELF\rx-elf\rx-elf\bin\`)
+- 輝度調整画面の関数は `_bright_adj_*`(`_bright_adj_enter` `_bright_adj_leave` `_bright_adj_press` `_bright_adj_next` `_bright_adj_view` `_bright_adj_ev_name` ほか)と `_adj_*`(`_adj_open` `_adj_close` `_adj_event` `_adj_view_step` `_adj_result` ほか。データは `_adj_pal` `_adj_ramp` `_adj_g20` `_adj_glyph_pool` `_adj_corner_in` `_adj_corner_out`)が入っている。**`ui_adj` を含む名前のシンボルは無い**(`ui_adj.c` の関数は `_adj_` 接頭辞)。
+- `night_` で始まるシンボルは **0 件**。
+- 輝度(Phase 8b): `_bl_start` `_bl_set_duty` `_bl_read_hw_status`、`_bright_init` `_bright_update` `_bright_filter` `_bright_force_next` `_bright_slot` `_bright_calc_pwm` `_bright_clamp` ほか。
+- `APP_BRIGHT` の既定 = (1)(`src/app/wifi_sw.h` 81 行目)。
+
+### 注意
+- 書込み・実機操作は未実施。`wifi_sw.h` は未変更。ランナーは起動していない(今回は使わなかった)。
+- スクリプトの `ELFが見つからない` の WARNING は誤検知(ELF は生成されていた)。ランナーのジョブ経由の判定と同じ誤りが直接実行でも出る(`build.ps1` の確認の順序の問題。スクリプトの修正は別途)。次回以降も、ELF の更新時刻と `make all` の再確認で裏取りする。

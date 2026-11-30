@@ -7,7 +7,7 @@
   python tools/c8png.py cmpface <dev_face> <dev_pal> <host_face> <host_pal>
                                                                 製品(P2b): 表示面とパレットの比較。x < 480 の添字の一致、パネル色の一致(右の 32 列は見ない)。差があれば最初の位置
   python tools/c8png.py sheet  <fb_hostrender> <states_dir> <out.png> [C]
-                                                                S0〜S7 のホストの C 描画を 2 列 x 4 行に並べる(V-0 の確認用。判定ではない)。末尾に C を付けると C0〜C11(時計・天気)を 3 列 x 4 行
+                                                                S0〜S7 のホストの C 描画を 2 列 x 4 行に並べる(V-0 の確認用。判定ではない)。末尾に C を付けると C0〜C11(時計・天気)を 3 列 x 4 行、A を付けると A0〜A7(輝度調整画面)を 2 列 x 4 行
 終了コード: 0 = 一致/正常、1 = 違いあり、2 = 使い方・ファイルの誤り"""
 import os
 import struct

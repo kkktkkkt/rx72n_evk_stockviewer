@@ -168,6 +168,9 @@ static void test_tap(void)
     ui_screen_step(&u, S_MS);
     CHECK_EQ(u.screen, UI_SCR_CLOCK);
     t = S_MS + 100u;
+    ui_update(&u, &p, t += 10u);                              /* 固着ガード(§15.4): 離した標本が連続 3 つ続いてから押下を受け付ける */
+    ui_update(&u, &p, t += 10u);
+    ui_update(&u, &p, t += 10u);
     ui_update(&u, &d, t += 10u);
     ui_update(&u, &d, t += 10u);
     ui_update(&u, &p, t += 10u);
@@ -259,8 +262,8 @@ static void test_key(void)
     CHECK(!ui_view_changed(&u));
     CHECK_EQ(u.t_scr, 5u);
 
-    TEST("ui_set_screen: 範囲外の画面番号は株価");
-    ui_set_screen(&u, 2u, 9u); CHECK_EQ(u.screen, UI_SCR_STOCK);
+    TEST("ui_set_screen: 範囲外の画面番号は株価(2 = 調整画面は 8c で有効)");
+    ui_set_screen(&u, 3u, 9u); CHECK_EQ(u.screen, UI_SCR_STOCK);
     ui_set_screen(&u, 255u, 9u); CHECK_EQ(u.screen, UI_SCR_STOCK);
     ui_set_screen(&u, UI_SCR_CLOCK, 9u); CHECK_EQ(u.screen, UI_SCR_CLOCK);
     ui_set_clk(&u, NULL);                                     /* NULL は何もしない */

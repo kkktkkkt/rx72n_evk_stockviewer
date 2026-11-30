@@ -756,6 +756,11 @@ static unsigned run_flicker(unsigned gap)
     bright_init(&n);
     n.val[3] = 0u;                                                      /* 夜 0% */
     ui_init(&u, now);
+    {
+        nav_sample_t up0;
+        memset(&up0, 0, sizeof up0);
+        for (i = 0; i < UI_ARM_N; i++) { now += 10u; ui_update(&u, &up0, now); }   /* 8c: 固着ガード(押されていない標本が連続 3 つ)。起動後に離れている状態にする */
+    }
     (void)bright_update(&n, now, 1400u);                                /* 23:20 = 夜。目標 0% */
     for (i = 0; i < total; i++) {
         nav_sample_t s;

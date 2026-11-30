@@ -107,6 +107,7 @@ static void test_to_ui_integration(void)
     CHECK(touch_decode(raw, &s));
     CHECK(touch_decode(none, &r));
     CHECK(s.pressed && !r.pressed);
+    for (k = 0u; k < UI_ARM_N; k++) { ui_update(&u, &r, 800u + (k * NAV_SAMPLE_MS)); }       /* 固着ガード(§15.4): 離した標本が連続 3 つ続いてから押下を受け付ける */
     for (k = 0u; k < UI_TAP_DOWN_N; k++) { ui_update(&u, &s, 1000u + (k * NAV_SAMPLE_MS)); }
     CHECK(!ui_event_pop(&u, &ev));
     for (k = 0u; k < UI_TAP_UP_N; k++) { ui_update(&u, &r, 1100u + (k * NAV_SAMPLE_MS)); }
