@@ -1021,5 +1021,76 @@ if sel S45; then
   result S45 $rc
 fi
 
+# ---------------------------------------------------------------- S46
+# テスト担当の独立試験(Phase 3〜7。docs/test-report.md)。コーディング担当の試験とは別の作り方(別に書いた表・全値の走査・独立モデル・性質の乱数走行)
+IND_SRC="$APP/wx_core.c $APP/stk_core.c $APP/clk_core.c $APP/night_core.c $APP/ui_logic.c $APP/ui_clock.c $APP/gfx.c"
+if sel S46; then
+  echo "### S46 Phase 3〜7 の独立試験(test_p37_indep): 天気コードの全表・気温の整数化(int16 の全値)・鮮度の境界・全日(2020〜2099)の日付の字番号・天気の解析(0.01℃ 刻みの全気温・全 WMO・キーの全順列)・描画の幾何(8 種 x 気温 −99〜99)・予定表の独立モデル(250,000 手 x 9)・夜間消灯の性質(160 万手)。変異 10 か所を検出する"
+  rc=0
+  build_ui_objs || rc=1
+  cc_nowarn $STD $WARN -I"$APP" -I"$HERE" "$HERE/test_p37_indep.c" $IND_SRC "$UIOBJ/clk_data.o" -o "$BUILD/test_p37_indep" || rc=1
+  [ -x "$BUILD/test_p37_indep" ] && { "$BUILD/test_p37_indep" | tail -6 | grep -E "FAIL|NG|checks|周期"; [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1; }
+  MUT46="$BUILD/mut46"
+  mut46() { # $1=名前 $2=変えるファイル(src/app の中) $3=sed 式
+    rm -rf "$MUT46"; mkdir -p "$MUT46"
+    find "$APP" -maxdepth 1 \( -name '*.h' -o -name '*.c' \) ! -name wifi_secret.h -exec cp {} "$MUT46/" \;
+    cp "$MUT46/$2" "$MUT46/orig.bak"
+    sed -i "$3" "$MUT46/$2"
+    if cmp -s "$MUT46/$2" "$MUT46/orig.bak"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
+    "$CC" $STD -I"$MUT46" -I"$HERE" "$HERE/test_p37_indep.c" "$MUT46/wx_core.c" "$MUT46/stk_core.c" "$MUT46/clk_core.c" "$MUT46/night_core.c" "$MUT46/ui_logic.c" "$MUT46/ui_clock.c" "$MUT46/gfx.c" "$UIOBJ/clk_data.o" -o "$MUT46/t" >"$MUT46/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -3 "$MUT46/cc.log"; rc=1; return; }
+    if "$MUT46/t" >"$MUT46/run.log" 2>&1; then echo "  NG: 変異 [$1] を試験が検出しなかった(合格してしまった)"; rc=1; else echo "  ok: 変異 [$1] で試験が失敗した"; fi
+  }
+  mut46 "天気の 429 でも周期を打ち切る" wx_core.c 's/(http == 429u) \&\& (s->sym < (uint8_t)WX_NSYM)/(http == 429u)/'
+  mut46 "取得の順が 0 1 2 天気" wx_core.c 's/{ (uint8_t)WX_WEATHER, 0u, 1u, 2u }/{ 0u, 1u, 2u, (uint8_t)WX_WEATHER }/'
+  mut46 "全部失敗の再接続の判定に天気を含める" wx_core.c 's/((s->okmask \& WX_SYM_ALL) == 0u) \&\& ((s->nomask \& WX_SYM_ALL) == WX_SYM_ALL)/((s->okmask) == 0u) \&\& ((s->nomask) == WX_FETCH_ALL)/'
+  mut46 "定期の周期の判定 >= を >" wx_core.c 's/(uint32_t)(now_ms - s->t_fetch0) >= WX_INTERVAL_MS/(uint32_t)(now_ms - s->t_fetch0) > WX_INTERVAL_MS/'
+  mut46 "更新要求の最小間隔 < を <=" wx_core.c 's/(uint32_t)(now_ms - s->t_fetch0) < WX_MIN_GAP_MS/(uint32_t)(now_ms - s->t_fetch0) <= WX_MIN_GAP_MS/'
+  mut46 "気温の四捨五入(+5 を +4)" clk_core.c 's/a = (a + 5) \/ 10;/a = (a + 4) \/ 10;/'
+  mut46 "天気の鮮度 < を <=" clk_core.c 's/< (uint32_t)CLK_WX_STALE_S/<= (uint32_t)CLK_WX_STALE_S/'
+  mut46 "曜日の字をずらす" clk_core.c 's/out\[n++\] = k_wday_g20\[v->wday\];/out[n++] = k_wday_g20[(v->wday + 1u) % 7u];/'
+  mut46 "起こしの 30 秒 >= を >" night_core.c 's/>= (uint32_t)APP_NIGHT_WAKE_MS/> (uint32_t)APP_NIGHT_WAKE_MS/'
+  mut46 "パネルの中の並びが左へずれる(面の外・パネルの外に書く)" ui_clock.c 's/int32_t x0 = CLK_CX - /int32_t x0 = CLK_CX - 45 - /'
+  result S46 $rc
+fi
+
+# ---------------------------------------------------------------- S47
+if sel S47; then
+  echo "### S47 夜間消灯 x 時計・天気画面の結合(test_p37_app。コーディング担当の T_NIGHT は株価画面だけ、T_CLK_PRODUCT は夜間なしだった): 消灯中のタッチは時計・天気画面でも起こすだけ(更新要求なし・画面は戻らない・切り替えタイマに触らない)、起こしている間は普通のタップ(起こしは延びる)、UART の x は消灯中も効く、画面の切り替えの tick の列が期待どおり。変異 4 か所を検出する"
+  rc=0
+  build_ui_objs || rc=1
+  A47="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/night_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
+  build_fit_test "$BUILD/test_p37_app" "$HERE/test_p37_app.c" $A47 || rc=1
+  [ -x "$BUILD/test_p37_app" ] && { timeout 300 "$BUILD/test_p37_app" | tail -3 | grep -E "FAIL|NG|checks"; [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1; }
+  MUT47="$BUILD/mut47"
+  mut47() { # $1=名前 $2=変えるファイル(src/app の中) $3=sed 式
+    rm -rf "$MUT47"; mkdir -p "$MUT47/src/app" "$MUT47/tests/host" "$MUT47/tests/stubs"
+    find "$APP" -maxdepth 1 \( -name '*.h' -o -name '*.c' \) ! -name wifi_secret.h -exec cp {} "$MUT47/src/app/" \;
+    cp "$HERE/test_framework.h" "$HERE/test_p37_app.c" "$MUT47/tests/host/"; cp "$HERE"/../stubs/* "$MUT47/tests/stubs/"
+    cp "$MUT47/src/app/$2" "$MUT47/orig.bak"
+    sed -i "$3" "$MUT47/src/app/$2"
+    if cmp -s "$MUT47/src/app/$2" "$MUT47/orig.bak"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
+    local srcs="" f
+    for f in ui_render.c ui_clock.c clk_core.c ui_logic.c stk_core.c gfx.c app_logfmt.c night_core.c ui_preview.c clk_preview.c; do srcs="$srcs $MUT47/src/app/$f"; done
+    EXTRA_CFLAGS="" build_fit_test "$MUT47/t" "$MUT47/tests/host/test_p37_app.c" $srcs "$UIOBJ/ui_gfx_data.o" "$UIOBJ/ui_layout.o" "$UIOBJ/ui_strips.o" "$UIOBJ/clk_data.o" >"$MUT47/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -3 "$MUT47/cc.log"; rc=1; return; }
+    if timeout 300 "$MUT47/t" >"$MUT47/run.log" 2>&1; then echo "  NG: 変異 [$1] を試験が検出しなかった(合格してしまった)"; rc=1; else echo "  ok: 変異 [$1] で試験が失敗した"; fi
+  }
+  mut47 "消灯中の押下を ui_update へ渡す" app_main.c 's/!night_filter(&s_night, real->pressed, now_ms)/(night_filter(\&s_night, real->pressed, now_ms) \&\& 0)/'
+  mut47 "タップで株価へ戻すときの切り替えタイマの基準を 0 にする" ui_logic.c 's/ui_set_screen(u, (uint8_t)UI_SCR_STOCK, u->now);/ui_set_screen(u, (uint8_t)UI_SCR_STOCK, 0u);/'
+  mut47 "UART の x を消灯中は無視する" app_main.c 's/case APPLOG_CMD_WX:    ui_tap_inject(&s_ui, UI_SRC_UART); break;/case APPLOG_CMD_WX:    if (s_night.mode == (uint8_t)NIGHT_ON) { ui_tap_inject(\&s_ui, UI_SRC_UART); } break;/'
+  mut47 "消灯中は画面の自動切り替えを止める" app_main.c 's/^    ui_screen_step(&s_ui, now_ms);/    if (s_night.mode != (uint8_t)NIGHT_OFF) ui_screen_step(\&s_ui, now_ms);/'
+  result S47 $rc
+fi
+
+# ---------------------------------------------------------------- S48(不具合の可能性の別枠。FAIL に数えず SUSPECT として別に数える。0 になれば解消)
+if sel S48; then
+  echo "### S48 SUSPECT(テスト担当が見つけた不具合の可能性。落ちるのが現状。製品コードは直していない): SUSPECT-1 消灯中に起こした押下の途中でタッチが 1〜2 標本途切れると、続きの押下が普通のタップになる(設計 §14.3)"
+  rc=0
+  build_ui_objs || rc=1
+  cc_nowarn $STD $WARN -I"$APP" -I"$HERE" "$HERE/test_p37_indep.c" $IND_SRC "$UIOBJ/clk_data.o" -o "$BUILD/test_p37_indep" || rc=1
+  if [ $rc -ne 0 ]; then result S48 1
+  elif "$BUILD/test_p37_indep" --suspect; then echo "==> PASS  S48(SUSPECT が 0 になった)"; PASSES=$((PASSES+1)); echo
+  else echo "==> SUSPECT  S48"; SUSPECTS=$((SUSPECTS+1)); echo; fi
+fi
+
 echo "================ 集計: PASS=$PASSES FAIL=$FAILS SKIP(未実施)=$SKIPS SUSPECT(不具合の可能性)=$SUSPECTS ${FAILED_LIST:+(失敗:$FAILED_LIST)}"
 [ $FAILS -eq 0 ]
