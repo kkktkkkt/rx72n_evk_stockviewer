@@ -8,6 +8,7 @@
 #include "board_pins.h"
 #include "app_debug.h"
 #include "ui_assets.h"
+#include "bl_pwm.h"
 #include "lcd_panel.h"
 
 static glcdc_cfg_t s_cfg;
@@ -208,8 +209,16 @@ bool lcd_init(void)
     return true;
 }
 
-/* バックライトの点灯・消灯(docs/design.md §14.6。7a は GPIO のみ)。level 0 = 消灯、1 以上 = 点灯。GLCDC・DISP は止めない。lcd_init の成功後に呼ぶこと */
-void lcd_bl_set(uint8_t level)
+#if APP_BRIGHT
+/* バックライトの HW PWM(docs/design.md §15.2)。lcd_init が成功した後、app_main から 1 回だけ lcd_bl_start(100 のまま点灯を引き継ぐ)、その後は lcd_bl_set(0 か 5〜100 の %)。
+ * GLCDC・DISP は止めない。失敗は bl_pwm.c が P67 を GPIO の High に戻して APP_ERR_LCD_BL を記録する */
+bool lcd_bl_start(void)
 {
-    R_GPIO_PinWrite(PIN_LCD_BACKLIGHT, (level == 0u) ? ((LCD_BL_ON_LEVEL == GPIO_LEVEL_HIGH) ? GPIO_LEVEL_LOW : GPIO_LEVEL_HIGH) : LCD_BL_ON_LEVEL);
+    return bl_start(100u);
 }
+
+void lcd_bl_set(uint8_t pct)
+{
+    (void)bl_set_duty(pct);
+}
+#endif

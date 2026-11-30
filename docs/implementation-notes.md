@@ -402,3 +402,32 @@ S22(`test_wifi_core` の `t_wx_weather` = H-C4。専用 / 製品 / `WX_METEO_SSL
 ### 実機の試験(デバッグ担当)で見てほしいこと
 
 U-C1(`[wx] res=ok src=boot` が `[stk] res=ok sym=0` より前・10〜12 秒後に最初の `[scr] to=clock`)、U-C2(天気の値の照合)、U-C3(`[scr]` の間隔 500 ± 3 / 1,000 ± 3・`uf`)、U-C4(周期が 600 秒で、天気 + 株価 3 つが 10 周期連続 ok。**平文 TCP と SSL の混在でも ESP32 のメモリが解放されるか = R20**)、U-C5(分の変わり目。**天気の `Date:` で最初に時計を合わせるので、PC との差を見る = R16**)、U-C6(タップ)、U-C7(`APP_STK_FAULT = 4`)、U-C8(`APP_STK_BADAP = 2`)、V-C2・V-C3。`[scr]` の行数が増える(株価画面の描き直しのたびに出る。分の変わり目で時計・天気画面も出る)ので、判定スクリプトの正規表現と `drop`(行キュー 8 行)に注意。
+
+## Phase 8b: HW PWM と時間帯の自動輝度(調整画面なし)(docs/design.md §15.11 の 8b。2026-11-30。ホスト試験と RX 用 GCC の単独 `-c` のみ。ヘッドレスビルド・実機は未実施)
+
+Phase 7a の `night_core`(夜の完全消灯)を置き換えた。長押し・調整画面・`ui_logic` の拡張・`UI_SCR_ADJ`・`gen_adjust_assets.py --emit-c`・UART の `a` `n` `+` `-` は 8c(手を付けていない)。
+
+| ファイル | 内容 |
+|---|---|
+| `src/app/bl_pwm.h/.c`(新規。ハード依存) | 輝度実験(`rx72n_lcd_lighting`)の `apply_hw_pwm` / `pin_to_gtw1` / `pin_to_gpio` / `bl_read_hw_status` を HW PWM だけに縮めて移植。`bl_start(duty)`(GPTW1 を 20kHz で設定して開始、`P67PFS = 0x1E`)、`bl_set_duty(duty)`(`GTCCRE` と `OBDTY` だけ。1〜4 → 5、101 以上 → 100)、`bl_read_hw_status`。計算の失敗は GPIO の High(PODR → PDR → PMR → PFS の順)に戻して `APP_ERR_LCD_BL`。PCLKA は BSP の `BSP_PCLKA_HZ`(120MHz)。`MPC` / `MSTP(GPTW1)` をレジスタで直接設定(SC の変更なし・割り込みなし) |
+| `src/app/bright_core.h/.c`(新規。標準 C) | `bright_slot`(07:00 朝 / 09:00 昼 / 17:00 夕 / 22:00 夜。未同期 = NONE)、`bright_init`、`bright_update`(10ms ごと。戻り値のビット `BR_CHG_TARGET` / `BR_CHG_CUR` / `BR_CHG_REACH`。1%/200ms のなめらかな変化、0 ↔ 5 は 1 段)、`bright_filter`(目標 0% のときだけ起こす = 30% に即時・30 秒。起こした押下の離しは押下なしの標本が連続 3 つ)、`bright_force_next`(`b`: 自動 → 0 → 5 → 20 → 50 → 100 → 自動)、`bright_clamp`、`bright_calc_pwm`(`lighting_calc_hw_pwm` の移植)、名前の関数。`APP_BRIGHT = 0` で中身が消える |
+| `src/app/lcd_panel.c/.h` | `lcd_bl_start()`(= `bl_start(100)`)と `lcd_bl_set(pct)`(= `bl_set_duty`)。`LCD_BL_STEPS` は廃止。`lcd_init` の順序・値は変えていない |
+| `src/app/app_logfmt.c/.h` | `applog_fmt_bl` を 8b の書式に変更(`[bl] mode cause pct cur slot clk tick`)。`applog_hw_t` と `applog_fmt_hw`(`[hw] P67 ...`)を追加。`'b'` はそのまま |
+| `src/app/app_debug.h` | `APP_ERR_LCD_BL`(12) |
+| `src/app/wifi_sw.h` | `APP_NIGHT` を `APP_BRIGHT`(既定 1。0 / 1 以外は `#error`)に |
+| `src/app/app_main.c`(`#if APP_BRIGHT`) | 起動: `lcd_init` の成功の後に `lcd_bl_start()`(失敗なら `s_bl_ok = false` で `lcd_bl_set` を呼ばない。`lcd_init` が失敗したときも呼ばない)→ 起動直後に `[bl] cause=boot`。`tick_step`: `bright_filter`(false なら `real = NULL`)→ `bright_update`(時計は製品のとき `s_view.clock_min`、それ以外は未同期 = 昼の値)→ `bright_apply`(cur が変われば `lcd_bl_set`、目標が変われば `[bl]`、着いたら `[bl] cause=reach`)。UART `b` = `bright_force_next`、`s` = `[bl] cause=state` + `[hw]` |
+| 削除 | `night_core.h/.c`、`tests/host/test_night_core.c` |
+
+設計との違い・判断:
+1. `bl_init` は作っていない(設計 §15.2 の関数表に無い。P67 の GPIO の安全な初期化は `lcd_init` が今までどおり行う)。起動時の PWM への切り替えは `lcd_bl_start()` を `app_main` から 1 回呼ぶ(設計の「`lcd_bl_set` を呼ぶのは 1 か所」に `lcd_bl_start` を足した)。
+2. 時間帯の境界の「60 の倍数」の `#error` は 8b では入れていない(昇順と 1440 未満だけ)。設計 U-B3 は境界を今の時刻の前後の分に置く試験ビルドを想定しており、60 の倍数の検査と両立しない。時間帯の目安の文字(8c)を作るときに、検査を入れる方法(試験用の迂回の定義)を決める必要がある。
+3. `b` は、押したときの目標が前と同じでも `[bl] cause=uart` を必ず 1 行出す(設計 §15.9 は「目標が変わるたび」。昼に `b` で 100% にしても行が出ないと、試験で 1 回押した結果が見えないため)。
+4. 起こした tick に時間帯が変わって目標が 0 でなくなった場合、起こしを取り消して cur を飛ばさず、なめらかに変化させる(独立試験 `test_p37_indep` の F1 で見つかった境界)。
+5. `[bl] pct` は目標。起こし中は 30(`mode=dim`)。`bright_clamp` は最も近い 5 の倍数に丸める(朝・昼・夕は 5 未満を 5 に)。調整画面(8c)で使う。
+6. ホストでは `bl_pwm.c` のレジスタを偽の変数に差し替えて実行できる(S50)。書込み順は保護の解除・再開の窓の中のレジスタの中身で見ており、窓の外の個々の書込みの前後関係(`GTUDDTYC` → `GTPR` など)は見えない。
+
+試験(`bash tests/host/run.sh`): S44(`test_bright_core` = H-B1〜H-B3、`#error`、-D の変更、変異 9 + app_main 1)、S34(`bright5` / `bright0` / `brightoff`)、S6(`lcd_bl_start` / `lcd_bl_set`)、S7(`APP_BRIGHT` 0 / 1 の構文)、S8(H-B9 の `[bl]` `[hw]`)、S46(輝度の性質の乱数走行・時間帯の全探索・S-N1)、S47(夜 0% x 時計・天気画面)、S48(S-N1 = Phase 7a の SUSPECT を通常の試験に格上げ。離しの標本数 1・2 の変異を検出)、S50(新設。`bl_pwm.c` = H-B8。変異 4)。
+
+RX 用 GCC 14.2(`-Og -Wstack-usage=100 -Wall -Wextra`、単独 `-c`): `bl_pwm.c` `bright_core.c` `lcd_panel.c` `app_main.c` `app_logfmt.c` は警告なし(`APP_BRIGHT` 0 / 1、`APP_STK_PREVIEW=1`・`APP_CLK_PREVIEW=1`・`APP_WX=0`・`APP_WIFI_TEST=1`・`APP_BRIGHT_V_NIGHT=0` でも)。スタック: `applog_fmt_bl` 96(上限 100 の近く)、`applog_fmt_hw` 72、`bl_start` 44、`app_main` 40。ROM(`.o` の text): `bl_pwm` 579、`bright_core` 1,148、`app_main` +88、`app_logfmt` +468、`night_core` −523(約 +1.8KB)。RAM(`.bss`): `app_main` +12・`bl_pwm` +1。`APP_BRIGHT = 0` では `bl_pwm.o` `bright_core.o` が 0 バイト。
+
+ビルド担当へ: `HardwareDebug` の makefile(`subdir.mk` ほか)に `bl_pwm.c` `bright_core.c` を足し、`night_core.c` を外す(e² studio のプロジェクトの更新)。デバッグ担当へ: U-B1・U-B2・U-B3・U-B8・U-B9・G-B1・V-B1(設計 §15.10)。`tools/gdb/mi-n7-b*.gdb` は `s_night` を読むので `s_br` に直す。`tx` の許可文字は 8b では `b` `s` で足りる(`a` は 8c)。

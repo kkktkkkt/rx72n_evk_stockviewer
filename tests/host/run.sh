@@ -166,12 +166,19 @@ if sel S7; then
   for bad in "-DAPP_STK_PREVIEW=1 -DAPP_CLK_PREVIEW=1" "-DAPP_STK_PREVIEW=1 -DAPP_CLK_PREVIEW=2" "-DAPP_CLK_PREVIEW=3" "-DAPP_CLK_PREVIEW=-1"; do
     if echo '#include "wifi_sw.h"' | "$CC" -fsyntax-only -x c $bad -I"$APP" - >/dev/null 2>&1; then echo "  NG: $bad で #error が出ない"; rc=1; else echo "  ok ($bad は #error)"; fi
   done
-  echo " -- A + APP_NIGHT = 0 / 1(夜間のバックライト。7a。app_main.c・lcd_panel.c)"
-  check_hw "A night0" $RXDEF -DAPP_NIGHT=0 -I"$APP" $FIT_INC
-  check_hw "A night1 clkprev1" $RXDEF -DAPP_NIGHT=1 -DAPP_CLK_PREVIEW=1 -I"$APP" $FIT_INC
-  check_hw "A night1 preview1" $RXDEF -DAPP_NIGHT=1 -DAPP_STK_PREVIEW=1 -I"$APP" $FIT_INC
-  check_hw "A night1 wx0" $RXDEF -DAPP_NIGHT=1 -DAPP_WX=0 -I"$APP" $FIT_INC
-  check_hw "A night1 wifitest1" $RXDEF -DAPP_NIGHT=1 -DAPP_WIFI_TEST=1 -I"$APP" $FIT_INC
+  echo " -- A + APP_BRIGHT = 0 / 1(時間帯の自動輝度。Phase 8b。app_main.c・lcd_panel.c・bl_pwm.c・bright_core.c を加える)"
+  check_hw "A bright0" $RXDEF -DAPP_BRIGHT=0 -I"$APP" $FIT_INC
+  check_hw "A bright1 clkprev1" $RXDEF -DAPP_BRIGHT=1 -DAPP_CLK_PREVIEW=1 -I"$APP" $FIT_INC
+  check_hw "A bright1 preview1" $RXDEF -DAPP_BRIGHT=1 -DAPP_STK_PREVIEW=1 -I"$APP" $FIT_INC
+  check_hw "A bright1 wx0" $RXDEF -DAPP_BRIGHT=1 -DAPP_WX=0 -I"$APP" $FIT_INC
+  check_hw "A bright1 wifitest1" $RXDEF -DAPP_BRIGHT=1 -DAPP_WIFI_TEST=1 -I"$APP" $FIT_INC
+  for f in bl_pwm bright_core; do                 # 輝度の新しい .c(bl_pwm.c は platform.h を使うので FIT の実ヘッダで構文を見る。ホストでは実行しない)
+    for d in 1 0; do
+      out="$("$CC" -fsyntax-only $STD -Wall -Wextra $RXDEF -DAPP_BRIGHT=$d -I"$APP" $FIT_INC "$APP/$f.c" 2>&1)"; crc=$?
+      mine="$(echo "$out" | grep -E "src/app/.*(warning|error)")"
+      if [ $crc -ne 0 ] || [ -n "$mine" ]; then echo "  NG [A bright$d] $f.c"; echo "$out" | head -15; rc=1; else echo "  ok [A bright$d] $f.c"; fi
+    done
+  done
   echo " -- A + APP_PERF_BENCH=0 (計測なし)"
   check_hw "A perf0" $RXDEF -DAPP_PERF_BENCH=0 -I"$APP" $FIT_INC
   echo " -- A + -Wconversion(製品コードの警告のみ数える。情報用)"
@@ -589,11 +596,11 @@ fi
 
 # ---------------------------------------------------------------- S34
 if sel S34; then
-  echo "### S34 app_main.c の結合試験(Phase 4。H-12・H-13。Phase 6b: [scr] の行・lcd_flip_pal・APP_CLK_PREVIEW = 1 / 2・時計・天気の値の注入): 偽の LCD・タッチ・CMT・ログ・wifi_at API で app_main() を 10ms ずつ走らせ、起動の行の順・面 0 を lcd_init の前に描く・stk_ui の値が ui_render で描かれ変わった時だけ入れ替わる・[ev] btn=tap src=touch|uart と wx_request(src)・s ? と n p d + - の扱い・[hb]・[scr] を、製品 / APP_WX=0 / APP_STK_PREVIEW=1 / LCD 初期化失敗 / タッチ初期化失敗 / APP_CLK_PREVIEW=1・2 / 時計・天気の値の注入 / 6d 結合(製品 + clk_ui。画面の切り替えとタップ)/ 夜間 の 10 通りで確かめる"
+  echo "### S34 app_main.c の結合試験(Phase 4。H-12・H-13。Phase 6b: [scr] の行・lcd_flip_pal・APP_CLK_PREVIEW = 1 / 2・時計・天気の値の注入): 偽の LCD・タッチ・CMT・ログ・wifi_at API で app_main() を 10ms ずつ走らせ、起動の行の順・面 0 を lcd_init の前に描く・stk_ui の値が ui_render で描かれ変わった時だけ入れ替わる・[ev] btn=tap src=touch|uart と wx_request(src)・s ? と n p d + - の扱い・[hb]・[scr] を、製品 / APP_WX=0 / APP_STK_PREVIEW=1 / LCD 初期化失敗 / タッチ初期化失敗 / APP_CLK_PREVIEW=1・2 / 時計・天気の値の注入 / 6d 結合(製品 + clk_ui。画面の切り替えとタップ)/ 輝度(Phase 8b。夜 5% = bright5、夜 0% = bright0、APP_BRIGHT = 0)の 12 通りで確かめる"
   rc=0
   build_ui_objs || rc=1
-  A34="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/night_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
-  for v in "prod:" "nowx:-DAPP_WX=0" "preview:-DAPP_STK_PREVIEW=1" "lcdfail:-DT_LCD_FAIL" "touchfail:-DT_TOUCH_FAIL" "clkprev1:-DAPP_CLK_PREVIEW=1" "clkprev2:-DAPP_CLK_PREVIEW=2" "clkinject:-DAPP_WX=0 -DT_CLK_INJECT" "clkprod:-DT_CLK_PRODUCT" "night:-DT_NIGHT" "night0:-DAPP_NIGHT=0"; do
+  A34="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/bright_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
+  for v in "prod:" "nowx:-DAPP_WX=0" "preview:-DAPP_STK_PREVIEW=1" "lcdfail:-DT_LCD_FAIL" "touchfail:-DT_TOUCH_FAIL" "clkprev1:-DAPP_CLK_PREVIEW=1" "clkprev2:-DAPP_CLK_PREVIEW=2" "clkinject:-DAPP_WX=0 -DT_CLK_INJECT" "clkprod:-DT_CLK_PRODUCT" "bright5:-DT_BRIGHT" "bright0:-DT_BRIGHT -DAPP_BRIGHT_V_NIGHT=0" "brightoff:-DAPP_BRIGHT=0"; do
     name="${v%%:*}"; flags="${v#*:}"
     echo "  -- $name ${flags}"
     EXTRA_CFLAGS="$flags" build_fit_test "$BUILD/test_app_main_$name" "$HERE/test_app_main.c" $A34 || rc=1
@@ -648,7 +655,7 @@ if sel S36; then
     if [ -x "$MUT2/t" ]; then "$MUT2/t" >"$MUT2/run.log" 2>&1; mut2_verdict "更新要求の最小間隔(5 秒)を外す" $?; fi
   fi
   # (3)(4) app_main: タップの src の取り違え、stk_ui の値を表示へ渡さない
-  A36="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/night_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
+  A36="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/bright_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
   run_main_mut() { # $1=名前 $2=sed 式
     if mut2_prep "$1" app_main.c "$2"; then
       EXTRA_CFLAGS="" build_fit_test "$MUT2/t" "$MUT2/tests/host/test_app_main.c" $A36 >"$MUT2/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない"; head -5 "$MUT2/cc.log"; rc=1; return; }
@@ -814,7 +821,7 @@ if sel S42; then
     if [ -x "$MUT3/t" ]; then "$MUT3/t" >"$MUT3/run.log" 2>&1; mut3_verdict "ClutUpdate_NoReflect を反映つきにする" $?; fi
   fi
   # (4)(5) app_main: パレット番号の更新を外す / 画面のパレットを見ずに常に lcd_flip_pal(同じパレットでの呼び出しの違反)
-  A42="$M/ui_render.c $M/ui_clock.c $M/clk_core.c $M/ui_logic.c $M/stk_core.c $M/gfx.c $M/app_logfmt.c $M/night_core.c $M/ui_preview.c $M/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
+  A42="$M/ui_render.c $M/ui_clock.c $M/clk_core.c $M/ui_logic.c $M/stk_core.c $M/gfx.c $M/app_logfmt.c $M/bright_core.c $M/ui_preview.c $M/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
   run_main_mut3() { # $1=名前 $2=ファイル $3=sed 式 $4=試験のビルドフラグ
     if mut3_prep "$1" "$2" "$3"; then
       EXTRA_CFLAGS="$4" build_fit_test "$MUT3/t" "$MUT3/tests/host/test_app_main.c" $A42 >"$MUT3/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -5 "$MUT3/cc.log"; rc=1; return; }
@@ -909,68 +916,78 @@ fi
 
 # ---------------------------------------------------------------- S44
 if sel S44; then
-  echo "### S44 夜間のバックライト(docs/design.md §14。Phase 7a): night_core の標準 C 条件(3 規格・警告ゼロ・データシンボルなし・FIT を include しない)・APP_NIGHT = 0 で中身が消える・wifi_sw.h(既定 1・0/1 以外は #error)・test_night_core(H-N1・H-N2。窓の境界・状態機械・乱数走行)を既定と窓を変えた -D の 2 通りで・変異試験 2 か所(窓の境界・起こしのタイムアウト)。app_main の結合は S34(night / night0)、lcd_bl_set は S6、[bl] は S8"
+  echo "### S44 輝度(docs/design.md §15。Phase 8b。Phase 7a の night_core を置き換えた): bright_core の標準 C 条件(3 規格・警告ゼロ・データシンボルなし・FIT を include しない)・APP_BRIGHT = 0 で中身が消える・wifi_sw.h(既定 1・0/1 以外は #error)・時間帯の定数が昇順でなければ #error・test_bright_core(H-B1〜H-B3)・定数を変えた -D でも動く・変異 8 か所 + app_main 1 か所。app_main の結合は S34(bright5 / bright0 / brightoff)、lcd_bl_* は S6、[bl] [hw] は S8、bl_pwm は S50"
   rc=0
   for std in "-std=gnu99" "-std=c99 -pedantic-errors" "-std=c11"; do
-    cc_nowarn $std $WARN -I"$APP" -c "$APP/night_core.c" -o "$BUILD/night_core.o" || rc=1
-    cc_nowarn $std $WARN -DAPP_NIGHT=0 -I"$APP" -c "$APP/night_core.c" -o "$BUILD/night_core0.o" || rc=1
+    cc_nowarn $std $WARN -I"$APP" -c "$APP/bright_core.c" -o "$BUILD/bright_core.o" || rc=1
   done
-  if grep -nE '#\s*include\s*[<"](platform|board_pins|r_[a-z_0-9]+_if)\.h[>"]' "$APP/night_core.c" "$APP/night_core.h"; then echo "  NG: FIT / platform.h を include している"; rc=1; fi
-  if nm "$BUILD/night_core.o" | grep -E ' [DdBbCc] ' | grep -vE ' [DdBbCc] \.'; then echo "  NG: データシンボルがある"; rc=1; else echo "  (データシンボルなし)"; fi
-  if nm "$BUILD/night_core0.o" | grep -E ' [TtDdRrBbCc] ' | grep -vE ' [TtDdRrBbCc] \.'; then echo "  NG: APP_NIGHT = 0 でシンボルが残る"; rc=1; else echo "  ok (APP_NIGHT = 0 では night_core.o が空)"; fi
-  d="$(printf '#include "wifi_sw.h"\n_Static_assert(APP_NIGHT == 1, "night default");\n' | "$CC" -fsyntax-only -x c -std=gnu11 -I"$APP" - 2>&1)" || { echo "  NG: APP_NIGHT の既定: $d"; rc=1; }
-  if echo '#include "wifi_sw.h"' | "$CC" -fsyntax-only -x c -DAPP_NIGHT=2 -I"$APP" - >/dev/null 2>&1; then echo "  NG: APP_NIGHT = 2 で #error が出ない"; rc=1; else echo "  ok (APP_NIGHT = 2 は #error)"; fi
-  cc_nowarn $STD $WARN -I"$APP" -I"$HERE" "$HERE/test_night_core.c" "$APP/night_core.c" -o "$BUILD/test_night_core" || rc=1
-  [ -x "$BUILD/test_night_core" ] && { "$BUILD/test_night_core" | tail -3 | grep -E "FAIL|checks"; [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1; }
-  echo "  窓を変えた -D(昼の窓 60〜120、起こし 5 秒)でも窓の判定の試験が通る(H-N1 の「-D で窓を変えても同じ」)"
-  cc_nowarn $STD $WARN -DAPP_NIGHT_START_MIN=60u -DAPP_NIGHT_END_MIN=120u -I"$APP" -c "$APP/night_core.c" -o "$BUILD/night_core_d.o" || rc=1
-  cat > "$BUILD/night_d.c" <<'NIGHTD'
+  cc_nowarn $STD $WARN -DAPP_BRIGHT=0 -I"$APP" -c "$APP/bright_core.c" -o "$BUILD/bright_core0.o" || rc=1
+  if grep -nE '#\s*include\s*[<"](platform|board_pins|r_[a-z_0-9]+_if)\.h[>"]' "$APP/bright_core.c" "$APP/bright_core.h"; then echo "  NG: FIT / platform.h を include している"; rc=1; fi
+  if nm "$BUILD/bright_core.o" | grep -E ' [DdBbCc] ' | grep -vE ' [DdBbCc] \.'; then echo "  NG: データシンボルがある"; rc=1; else echo "  (データシンボルなし)"; fi
+  if nm "$BUILD/bright_core0.o" | grep -E ' [TtDdRrBbCc] ' | grep -vE ' [TtDdRrBbCc] \.'; then echo "  NG: APP_BRIGHT = 0 でシンボルが残る"; rc=1; else echo "  ok (APP_BRIGHT = 0 では bright_core.o が空)"; fi
+  d="$(printf '#include "wifi_sw.h"\n_Static_assert(APP_BRIGHT == 1, "bright default");\n' | "$CC" -fsyntax-only -x c -std=gnu11 -I"$APP" - 2>&1)" || { echo "  NG: APP_BRIGHT の既定: $d"; rc=1; }
+  if echo '#include "wifi_sw.h"' | "$CC" -fsyntax-only -x c -DAPP_BRIGHT=2 -I"$APP" - >/dev/null 2>&1; then echo "  NG: APP_BRIGHT = 2 で #error が出ない"; rc=1; else echo "  ok (APP_BRIGHT = 2 は #error)"; fi
+  for bad in "-DAPP_BRIGHT_T_DAY=400" "-DAPP_BRIGHT_T_EVE=540" "-DAPP_BRIGHT_T_NIGHT=1440" "-DAPP_BRIGHT_T_MORN=1320"; do
+    if echo '#include "bright_core.h"' | "$CC" -fsyntax-only -x c $bad -I"$APP" - >/dev/null 2>&1; then echo "  NG: $bad(昇順でない・1440 以上)で #error が出ない"; rc=1; else echo "  ok ($bad は #error)"; fi
+  done
+  if echo '#include "bright_core.h"' | "$CC" -fsyntax-only -x c -DAPP_BRIGHT_T_MORN=421 -I"$APP" - >/dev/null 2>&1; then echo "  ok (分単位の境界 421 は通る = 窓の試験ビルドで使う)"; else echo "  NG: 分単位の境界が #error になる"; rc=1; fi
+  cc_nowarn $STD $WARN -I"$APP" -I"$HERE" "$HERE/test_bright_core.c" "$APP/bright_core.c" -o "$BUILD/test_bright_core" || rc=1
+  [ -x "$BUILD/test_bright_core" ] && { "$BUILD/test_bright_core" | tail -3 | grep -E "FAIL|checks"; [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1; }
+  echo "  定数を変えた -D(朝 1:00・昼 2:00・夕 3:00・夜 4:00、夜 0%、起こし 40% を 5 秒)でも時間帯・起こしが同じ規則で動く(H-B1 の「-D で変えた値でも同じ」)"
+  cat > "$BUILD/bright_d.c" <<'BRIGHTD'
 #include <stdio.h>
-#include "night_core.h"
+#include "bright_core.h"
 int main(void)
 {
-    night_t n;
+    bright_t b;
     int bad = 0;
-    night_init(&n);
-    if (night_in_window(59u, APP_NIGHT_START_MIN, APP_NIGHT_END_MIN) || !night_in_window(60u, APP_NIGHT_START_MIN, APP_NIGHT_END_MIN) ||
-        !night_in_window(119u, APP_NIGHT_START_MIN, APP_NIGHT_END_MIN) || night_in_window(120u, APP_NIGHT_START_MIN, APP_NIGHT_END_MIN)) { bad = 1; }
-    if (!night_update(&n, 0u, 60u) || (n.mode != (uint8_t)NIGHT_OFF)) { bad = 1; }
-    (void)night_filter(&n, true, 1000u); (void)night_update(&n, 1000u, 60u);
-    if (night_update(&n, 1000u + APP_NIGHT_WAKE_MS - 1u, 60u) || !night_update(&n, 1000u + APP_NIGHT_WAKE_MS, 60u)) { bad = 1; }
-    printf("night_d: %s\n", bad ? "FAIL" : "ok");
+    bright_init(&b);
+    if ((bright_slot(59u) != BR_SLOT_NIGHT) || (bright_slot(60u) != BR_SLOT_MORN) || (bright_slot(119u) != BR_SLOT_MORN) || (bright_slot(120u) != BR_SLOT_DAY) ||
+        (bright_slot(179u) != BR_SLOT_DAY) || (bright_slot(180u) != BR_SLOT_EVE) || (bright_slot(239u) != BR_SLOT_EVE) || (bright_slot(240u) != BR_SLOT_NIGHT) ||
+        (bright_slot(0u) != BR_SLOT_NIGHT) || (bright_slot(1439u) != BR_SLOT_NIGHT) || (bright_slot(0xFFFFu) != BR_SLOT_NONE)) { bad = 1; }
+    if ((bright_update(&b, 10u, 0u) & BR_CHG_TARGET) == 0u || (b.target != 0u)) { bad = 1; }            /* 夜 0% */
+    b.cur = 0u;
+    if (bright_filter(&b, true, 1000u) || (bright_update(&b, 1000u, 0u) == 0u) || (b.cur != APP_BRIGHT_WAKE_PCT)) { bad = 1; }   /* 起こし = 40% */
+    if (bright_update(&b, 1000u + APP_BRIGHT_WAKE_MS - 1u, 0u) != 0u || (b.target != APP_BRIGHT_WAKE_PCT)) { bad = 1; }
+    if ((bright_update(&b, 1000u + APP_BRIGHT_WAKE_MS, 0u) & BR_CHG_TARGET) == 0u || (b.target != 0u)) { bad = 1; }
+    printf("bright_d: %s\n", bad ? "FAIL" : "ok");
     return bad;
 }
-NIGHTD
-  cc_nowarn $STD $WARN -DAPP_NIGHT_START_MIN=60u -DAPP_NIGHT_END_MIN=120u -DAPP_NIGHT_WAKE_MS=5000u -I"$APP" "$BUILD/night_d.c" "$APP/night_core.c" -o "$BUILD/night_d" || rc=1
-  [ -x "$BUILD/night_d" ] && { "$BUILD/night_d" || rc=1; }
+BRIGHTD
+  cc_nowarn $STD $WARN -DAPP_BRIGHT_T_MORN=60u -DAPP_BRIGHT_T_DAY=120u -DAPP_BRIGHT_T_EVE=180u -DAPP_BRIGHT_T_NIGHT=240u -DAPP_BRIGHT_V_NIGHT=0u -DAPP_BRIGHT_WAKE_MS=5000u -DAPP_BRIGHT_WAKE_PCT=40u -I"$APP" "$BUILD/bright_d.c" "$APP/bright_core.c" -o "$BUILD/bright_d" || rc=1
+  [ -x "$BUILD/bright_d" ] && { "$BUILD/bright_d" || rc=1; }
   # ---- 変異試験(製品コードの複製に 1 か所だけ誤りを入れ、試験が失敗することを確かめる。製品のファイルは書き換えない)
   MUT5="$BUILD/mut5"
-  mut5_run() { # $1=名前 $2=sed 式
+  mut5_run() { # $1=名前 $2=変えるファイル(bright_core.c か bright_core.h) $3=sed 式
     rm -rf "$MUT5"; mkdir -p "$MUT5"
-    cp "$APP/night_core.c" "$APP/night_core.h" "$APP/wifi_sw.h" "$MUT5/"
-    cp "$MUT5/night_core.c" "$MUT5/orig.c"
-    sed -i "$2" "$MUT5/night_core.c"
-    if cmp -s "$MUT5/night_core.c" "$MUT5/orig.c"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
-    "$CC" $STD -I"$MUT5" -I"$HERE" "$HERE/test_night_core.c" "$MUT5/night_core.c" -o "$MUT5/t" >"$MUT5/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -5 "$MUT5/cc.log"; rc=1; return; }
+    cp "$APP/bright_core.c" "$APP/bright_core.h" "$APP/wifi_sw.h" "$MUT5/"
+    cp "$MUT5/$2" "$MUT5/orig.bak"
+    sed -i "$3" "$MUT5/$2"
+    if cmp -s "$MUT5/$2" "$MUT5/orig.bak"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
+    "$CC" $STD -I"$MUT5" -I"$HERE" "$HERE/test_bright_core.c" "$MUT5/bright_core.c" -o "$MUT5/t" >"$MUT5/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -5 "$MUT5/cc.log"; rc=1; return; }
     if "$MUT5/t" >"$MUT5/run.log" 2>&1; then echo "  NG: 変異 [$1] を試験が検出しなかった(合格してしまった)"; rc=1; else echo "  ok: 変異 [$1] で試験が失敗した($(grep -c 'FAIL' "$MUT5/run.log") 件)"; fi
   }
-  mut5_run "窓の終わりの境界 m < end を m <= end にする" 's/return (clock_min >= start_min) || (clock_min < end_min);/return (clock_min >= start_min) || (clock_min <= end_min);/'
-  mut5_run "窓の始まりの境界 m >= start を m > start にする" 's/return (clock_min >= start_min) || (clock_min < end_min);/return (clock_min > start_min) || (clock_min < end_min);/'
-  mut5_run "起こしのタイムアウト >= を > にする" 's/>= (uint32_t)APP_NIGHT_WAKE_MS/> (uint32_t)APP_NIGHT_WAKE_MS/'
-  mut5_run "起こしのタイムアウトを 32bit の差でなく単純な比較にする" 's/((uint32_t)(now_ms - n->t_wake) >= (uint32_t)APP_NIGHT_WAKE_MS)/(now_ms >= n->t_wake + (uint32_t)APP_NIGHT_WAKE_MS)/'
-  mut5_run "起こしたタッチを渡す(swallow を返さない)" 's/return n->swallow == 0u;/return true;/'
-  echo "  app_main の変異: 消灯中のタッチを ui_update へ渡してしまう(real = NULL を外す)と、結合試験(T_NIGHT)が失敗する"
+  mut5_run "時間帯の境界: 夕の終わり(22:00)で < を <= にする" bright_core.c 's/(clock_min < (uint16_t)APP_BRIGHT_T_NIGHT)/(clock_min <= (uint16_t)APP_BRIGHT_T_NIGHT)/'
+  mut5_run "時間帯の境界: 朝の始まり(07:00)で >= を > にする" bright_core.c 's/(clock_min >= (uint16_t)APP_BRIGHT_T_MORN)/(clock_min > (uint16_t)APP_BRIGHT_T_MORN)/'
+  mut5_run "時間帯の境界: 昼の始まり(09:00)で < を <= にする(朝の終わり)" bright_core.c 's/(clock_min < (uint16_t)APP_BRIGHT_T_DAY)/(clock_min <= (uint16_t)APP_BRIGHT_T_DAY)/'
+  mut5_run "なめらかな変化の間隔 >= を > にする(200ms ちょうどで進まない)" bright_core.c 's/>= (uint32_t)APP_BRIGHT_SLEW_MS/> (uint32_t)APP_BRIGHT_SLEW_MS/'
+  mut5_run "なめらかな変化の刻みを 1% から 2% にする(上げる向き)" bright_core.c 's/(uint8_t)(cur + 1u)/(uint8_t)(cur + 2u)/'
+  mut5_run "0 から上げる 1 段を 5 でなく 1 にする(1〜4% を通る)" bright_core.c 's/(cur == 0u) ? (uint8_t)BRIGHT_MIN_PCT/(cur == 0u) ? 1u/'
+  mut5_run "離しの標本数 3 を 2 にする(S-N1)" bright_core.h 's/#define BRIGHT_REL_N         (3u)/#define BRIGHT_REL_N         (2u)/'
+  mut5_run "起こしの 30 秒 >= を > にする" bright_core.c 's/>= (uint32_t)APP_BRIGHT_WAKE_MS/> (uint32_t)APP_BRIGHT_WAKE_MS/'
+  mut5_run "押下の途中の押下なしの標本が数をリセットしない(rel_cnt = 0 を外す)" bright_core.c 's/^            b->rel_cnt = 0u;$/            (void)b->rel_cnt;/'
+  echo "  app_main の変異: 完全消灯中のタッチを ui_update へ渡してしまう(real = NULL を外す)と、結合試験(T_BRIGHT + 夜 0%)が失敗する"
   MUT6="$BUILD/mut6"; rm -rf "$MUT6"; mkdir -p "$MUT6/src/app" "$MUT6/tests/host"
   find "$APP" -maxdepth 1 \( -name '*.h' -o -name '*.c' \) ! -name wifi_secret.h -exec cp {} "$MUT6/src/app/" \;
   cp "$HERE/test_framework.h" "$HERE/test_app_main.c" "$MUT6/tests/host/"
   build_ui_objs || rc=1
   cp "$MUT6/src/app/app_main.c" "$MUT6/orig.c"
-  sed -i '/!night_filter(&s_night, real->pressed, now_ms)/,/}/ s/real = NULL;/(void)0;/' "$MUT6/src/app/app_main.c"
+  sed -i '/!bright_filter(&s_br, real->pressed, now_ms)/,/}/ s/real = NULL;/(void)0;/' "$MUT6/src/app/app_main.c"
   if cmp -s "$MUT6/src/app/app_main.c" "$MUT6/orig.c"; then echo "  NG: 変異が当たっていない(app_main)"; rc=1
   else
     M6="$MUT6/src/app"
-    EXTRA_CFLAGS="-DT_NIGHT" build_fit_test "$MUT6/t" "$MUT6/tests/host/test_app_main.c" $M6/ui_render.c $M6/ui_clock.c $M6/clk_core.c $M6/ui_logic.c $M6/stk_core.c $M6/gfx.c $M6/app_logfmt.c $M6/night_core.c $M6/ui_preview.c $M6/clk_preview.c "$UIOBJ/ui_gfx_data.o" "$UIOBJ/ui_layout.o" "$UIOBJ/ui_strips.o" "$UIOBJ/clk_data.o" >"$MUT6/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない"; head -5 "$MUT6/cc.log"; rc=1; }
-    if [ -x "$MUT6/t" ]; then if "$MUT6/t" >"$MUT6/run.log" 2>&1; then echo "  NG: 変異 [消灯中のタッチを渡す] を結合試験が検出しなかった"; rc=1; else echo "  ok: 変異 [消灯中のタッチを渡す] で結合試験が失敗した($(grep -c 'FAIL' "$MUT6/run.log") 件)"; fi; fi
+    EXTRA_CFLAGS="-DT_BRIGHT -DAPP_BRIGHT_V_NIGHT=0" build_fit_test "$MUT6/t" "$MUT6/tests/host/test_app_main.c" $M6/ui_render.c $M6/ui_clock.c $M6/clk_core.c $M6/ui_logic.c $M6/stk_core.c $M6/gfx.c $M6/app_logfmt.c $M6/bright_core.c $M6/ui_preview.c $M6/clk_preview.c "$UIOBJ/ui_gfx_data.o" "$UIOBJ/ui_layout.o" "$UIOBJ/ui_strips.o" "$UIOBJ/clk_data.o" >"$MUT6/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない"; head -5 "$MUT6/cc.log"; rc=1; }
+    if [ -x "$MUT6/t" ]; then if "$MUT6/t" >"$MUT6/run.log" 2>&1; then echo "  NG: 変異 [完全消灯中のタッチを渡す] を結合試験が検出しなかった"; rc=1; else echo "  ok: 変異 [完全消灯中のタッチを渡す] で結合試験が失敗した($(grep -c 'FAIL' "$MUT6/run.log") 件)"; fi; fi
   fi
   result S44 $rc
 fi
@@ -1008,7 +1025,7 @@ if sel S45; then
     else echo "  ok: 変異 [$name] で試験が失敗した($(grep -c 'FAIL' "$MUT45/run.log") 件)"; fi
   }
   WA="wifi_core.c wx_core.c stk_core.c clk_core.c app_logfmt.c"
-  AM="ui_render.c ui_clock.c clk_core.c ui_logic.c stk_core.c gfx.c app_logfmt.c night_core.c ui_preview.c clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
+  AM="ui_render.c ui_clock.c clk_core.c ui_logic.c stk_core.c gfx.c app_logfmt.c bright_core.c ui_preview.c clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
   WF="-DAPP_WX=1 -DWIFI_AT_HOST_TEST"
   mut45 "(無変更)" wifi_at.c "" test_wifi_at.c "$WF" $WA
   mut45 "(無変更)" app_main.c "" test_app_main.c "-DT_CLK_PRODUCT" $AM
@@ -1023,9 +1040,9 @@ fi
 
 # ---------------------------------------------------------------- S46
 # テスト担当の独立試験(Phase 3〜7。docs/test-report.md)。コーディング担当の試験とは別の作り方(別に書いた表・全値の走査・独立モデル・性質の乱数走行)
-IND_SRC="$APP/wx_core.c $APP/stk_core.c $APP/clk_core.c $APP/night_core.c $APP/ui_logic.c $APP/ui_clock.c $APP/gfx.c"
+IND_SRC="$APP/wx_core.c $APP/stk_core.c $APP/clk_core.c $APP/bright_core.c $APP/ui_logic.c $APP/ui_clock.c $APP/gfx.c"
 if sel S46; then
-  echo "### S46 Phase 3〜7 の独立試験(test_p37_indep): 天気コードの全表・気温の整数化(int16 の全値)・鮮度の境界・全日(2020〜2099)の日付の字番号・天気の解析(0.01℃ 刻みの全気温・全 WMO・キーの全順列)・描画の幾何(8 種 x 気温 −99〜99)・予定表の独立モデル(250,000 手 x 9)・夜間消灯の性質(160 万手)。変異 10 か所を検出する"
+  echo "### S46 Phase 3〜8b の独立試験(test_p37_indep): 天気コードの全表・気温の整数化(int16 の全値)・鮮度の境界・全日(2020〜2099)の日付の字番号・天気の解析(0.01℃ 刻みの全気温・全 WMO・キーの全順列)・描画の幾何(8 種 x 気温 −99〜99)・予定表の独立モデル(250,000 手 x 9)・輝度の性質(時間帯の目標・起こし・cur の動き。160 万手)・S-N1(離しの 3 標本)。変異 10 か所を検出する"
   rc=0
   build_ui_objs || rc=1
   cc_nowarn $STD $WARN -I"$APP" -I"$HERE" "$HERE/test_p37_indep.c" $IND_SRC "$UIOBJ/clk_data.o" -o "$BUILD/test_p37_indep" || rc=1
@@ -1037,7 +1054,7 @@ if sel S46; then
     cp "$MUT46/$2" "$MUT46/orig.bak"
     sed -i "$3" "$MUT46/$2"
     if cmp -s "$MUT46/$2" "$MUT46/orig.bak"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
-    "$CC" $STD -I"$MUT46" -I"$HERE" "$HERE/test_p37_indep.c" "$MUT46/wx_core.c" "$MUT46/stk_core.c" "$MUT46/clk_core.c" "$MUT46/night_core.c" "$MUT46/ui_logic.c" "$MUT46/ui_clock.c" "$MUT46/gfx.c" "$UIOBJ/clk_data.o" -o "$MUT46/t" >"$MUT46/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -3 "$MUT46/cc.log"; rc=1; return; }
+    "$CC" $STD -I"$MUT46" -I"$HERE" "$HERE/test_p37_indep.c" "$MUT46/wx_core.c" "$MUT46/stk_core.c" "$MUT46/clk_core.c" "$MUT46/bright_core.c" "$MUT46/ui_logic.c" "$MUT46/ui_clock.c" "$MUT46/gfx.c" "$UIOBJ/clk_data.o" -o "$MUT46/t" >"$MUT46/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -3 "$MUT46/cc.log"; rc=1; return; }
     if "$MUT46/t" >"$MUT46/run.log" 2>&1; then echo "  NG: 変異 [$1] を試験が検出しなかった(合格してしまった)"; rc=1; else echo "  ok: 変異 [$1] で試験が失敗した"; fi
   }
   mut46 "天気の 429 でも周期を打ち切る" wx_core.c 's/(http == 429u) \&\& (s->sym < (uint8_t)WX_NSYM)/(http == 429u)/'
@@ -1048,18 +1065,18 @@ if sel S46; then
   mut46 "気温の四捨五入(+5 を +4)" clk_core.c 's/a = (a + 5) \/ 10;/a = (a + 4) \/ 10;/'
   mut46 "天気の鮮度 < を <=" clk_core.c 's/< (uint32_t)CLK_WX_STALE_S/<= (uint32_t)CLK_WX_STALE_S/'
   mut46 "曜日の字をずらす" clk_core.c 's/out\[n++\] = k_wday_g20\[v->wday\];/out[n++] = k_wday_g20[(v->wday + 1u) % 7u];/'
-  mut46 "起こしの 30 秒 >= を >" night_core.c 's/>= (uint32_t)APP_NIGHT_WAKE_MS/> (uint32_t)APP_NIGHT_WAKE_MS/'
+  mut46 "起こしの 30 秒 >= を >" bright_core.c 's/>= (uint32_t)APP_BRIGHT_WAKE_MS/> (uint32_t)APP_BRIGHT_WAKE_MS/'
   mut46 "パネルの中の並びが左へずれる(面の外・パネルの外に書く)" ui_clock.c 's/int32_t x0 = CLK_CX - /int32_t x0 = CLK_CX - 45 - /'
   result S46 $rc
 fi
 
 # ---------------------------------------------------------------- S47
 if sel S47; then
-  echo "### S47 夜間消灯 x 時計・天気画面の結合(test_p37_app。コーディング担当の T_NIGHT は株価画面だけ、T_CLK_PRODUCT は夜間なしだった): 消灯中のタッチは時計・天気画面でも起こすだけ(更新要求なし・画面は戻らない・切り替えタイマに触らない)、起こしている間は普通のタップ(起こしは延びる)、UART の x は消灯中も効く、画面の切り替えの tick の列が期待どおり。変異 4 か所を検出する"
+  echo "### S47 完全消灯(夜 0%。-DAPP_BRIGHT_V_NIGHT=0)x 時計・天気画面の結合(test_p37_app。コーディング担当の T_BRIGHT は株価画面だけ、T_CLK_PRODUCT は輝度なしだった): 目標 0% の間のタッチは時計・天気画面でも起こすだけ(更新要求なし・画面は戻らない・切り替えタイマに触らない)、起こしている間は普通のタップ(起こしは延びる)、UART の x は目標 0% でも効く、画面の切り替えの tick の列が期待どおり。なめらかな変化と朝になったときの起こしの終わり。変異 4 か所を検出する"
   rc=0
   build_ui_objs || rc=1
-  A47="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/night_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
-  build_fit_test "$BUILD/test_p37_app" "$HERE/test_p37_app.c" $A47 || rc=1
+  A47="$APP/ui_render.c $CLKC $APP/ui_logic.c $APP/stk_core.c $APP/gfx.c $APP/app_logfmt.c $APP/bright_core.c $APP/ui_preview.c $APP/clk_preview.c $UIOBJ/ui_gfx_data.o $UIOBJ/ui_layout.o $UIOBJ/ui_strips.o $UIOBJ/clk_data.o"
+  EXTRA_CFLAGS="-DAPP_BRIGHT_V_NIGHT=0" build_fit_test "$BUILD/test_p37_app" "$HERE/test_p37_app.c" $A47 || rc=1
   [ -x "$BUILD/test_p37_app" ] && { timeout 300 "$BUILD/test_p37_app" | tail -3 | grep -E "FAIL|NG|checks"; [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1; }
   MUT47="$BUILD/mut47"
   mut47() { # $1=名前 $2=変えるファイル(src/app の中) $3=sed 式
@@ -1070,26 +1087,33 @@ if sel S47; then
     sed -i "$3" "$MUT47/src/app/$2"
     if cmp -s "$MUT47/src/app/$2" "$MUT47/orig.bak"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
     local srcs="" f
-    for f in ui_render.c ui_clock.c clk_core.c ui_logic.c stk_core.c gfx.c app_logfmt.c night_core.c ui_preview.c clk_preview.c; do srcs="$srcs $MUT47/src/app/$f"; done
-    EXTRA_CFLAGS="" build_fit_test "$MUT47/t" "$MUT47/tests/host/test_p37_app.c" $srcs "$UIOBJ/ui_gfx_data.o" "$UIOBJ/ui_layout.o" "$UIOBJ/ui_strips.o" "$UIOBJ/clk_data.o" >"$MUT47/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -3 "$MUT47/cc.log"; rc=1; return; }
+    for f in ui_render.c ui_clock.c clk_core.c ui_logic.c stk_core.c gfx.c app_logfmt.c bright_core.c ui_preview.c clk_preview.c; do srcs="$srcs $MUT47/src/app/$f"; done
+    EXTRA_CFLAGS="-DAPP_BRIGHT_V_NIGHT=0" build_fit_test "$MUT47/t" "$MUT47/tests/host/test_p37_app.c" $srcs "$UIOBJ/ui_gfx_data.o" "$UIOBJ/ui_layout.o" "$UIOBJ/ui_strips.o" "$UIOBJ/clk_data.o" >"$MUT47/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; head -3 "$MUT47/cc.log"; rc=1; return; }
     if timeout 300 "$MUT47/t" >"$MUT47/run.log" 2>&1; then echo "  NG: 変異 [$1] を試験が検出しなかった(合格してしまった)"; rc=1; else echo "  ok: 変異 [$1] で試験が失敗した"; fi
   }
-  mut47 "消灯中の押下を ui_update へ渡す" app_main.c 's/!night_filter(&s_night, real->pressed, now_ms)/(night_filter(\&s_night, real->pressed, now_ms) \&\& 0)/'
+  mut47 "完全消灯中の押下を ui_update へ渡す" app_main.c 's/!bright_filter(&s_br, real->pressed, now_ms)/(bright_filter(\&s_br, real->pressed, now_ms) \&\& 0)/'
   mut47 "タップで株価へ戻すときの切り替えタイマの基準を 0 にする" ui_logic.c 's/ui_set_screen(u, (uint8_t)UI_SCR_STOCK, u->now);/ui_set_screen(u, (uint8_t)UI_SCR_STOCK, 0u);/'
-  mut47 "UART の x を消灯中は無視する" app_main.c 's/case APPLOG_CMD_WX:    ui_tap_inject(&s_ui, UI_SRC_UART); break;/case APPLOG_CMD_WX:    if (s_night.mode == (uint8_t)NIGHT_ON) { ui_tap_inject(\&s_ui, UI_SRC_UART); } break;/'
-  mut47 "消灯中は画面の自動切り替えを止める" app_main.c 's/^    ui_screen_step(&s_ui, now_ms);/    if (s_night.mode != (uint8_t)NIGHT_OFF) ui_screen_step(\&s_ui, now_ms);/'
+  mut47 "UART の x を目標 0% の間は無視する" app_main.c 's/case APPLOG_CMD_WX:    ui_tap_inject(&s_ui, UI_SRC_UART); break;/case APPLOG_CMD_WX:    if (s_br.target != 0u) { ui_tap_inject(\&s_ui, UI_SRC_UART); } break;/'
+  mut47 "目標 0% の間は画面の自動切り替えを止める" app_main.c 's/^    ui_screen_step(&s_ui, now_ms);/    if (s_br.target != 0u) ui_screen_step(\&s_ui, now_ms);/'
   result S47 $rc
 fi
 
-# ---------------------------------------------------------------- S48(不具合の可能性の別枠。FAIL に数えず SUSPECT として別に数える。0 になれば解消)
+# ---------------------------------------------------------------- S48(Phase 7a では SUSPECT = 落ちる試験だった。Phase 8b の「離しは押下なしの標本が連続 3 つ」で解消したので、通常の試験に格上げ)
 if sel S48; then
-  echo "### S48 SUSPECT(テスト担当が見つけた不具合の可能性。落ちるのが現状。製品コードは直していない): SUSPECT-1 消灯中に起こした押下の途中でタッチが 1〜2 標本途切れると、続きの押下が普通のタップになる(設計 §14.3)"
+  echo "### S48 S-N1(テスト担当の SUSPECT-1。設計 §15.6): 完全消灯で起こした押下の途中でタッチが 1〜2 標本途切れても、続きの押下が普通のタップにならない(途切れなし・1・2 標本 = タップ 0 回、3・4 標本 = 別の押下 1 回)。離しの標本数を 1 / 2 にする変異を検出する"
   rc=0
   build_ui_objs || rc=1
   cc_nowarn $STD $WARN -I"$APP" -I"$HERE" "$HERE/test_p37_indep.c" $IND_SRC "$UIOBJ/clk_data.o" -o "$BUILD/test_p37_indep" || rc=1
-  if [ $rc -ne 0 ]; then result S48 1
-  elif "$BUILD/test_p37_indep" --suspect; then echo "==> PASS  S48(SUSPECT が 0 になった)"; PASSES=$((PASSES+1)); echo
-  else echo "==> SUSPECT  S48"; SUSPECTS=$((SUSPECTS+1)); echo; fi
+  [ -x "$BUILD/test_p37_indep" ] && { "$BUILD/test_p37_indep" --flicker | tail -8; [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1; }
+  for n in 1 2; do
+    MUT48="$BUILD/mut48"; rm -rf "$MUT48"; mkdir -p "$MUT48"
+    find "$APP" -maxdepth 1 \( -name '*.h' -o -name '*.c' \) ! -name wifi_secret.h -exec cp {} "$MUT48/" \;
+    sed -i "s/#define BRIGHT_REL_N         (3u)/#define BRIGHT_REL_N         (${n}u)/" "$MUT48/bright_core.h"
+    grep -q "BRIGHT_REL_N         (${n}u)" "$MUT48/bright_core.h" || { echo "  NG: 変異が当たっていない(離し ${n} 標本)"; rc=1; continue; }
+    "$CC" $STD -I"$MUT48" -I"$HERE" "$HERE/test_p37_indep.c" "$MUT48/wx_core.c" "$MUT48/stk_core.c" "$MUT48/clk_core.c" "$MUT48/bright_core.c" "$MUT48/ui_logic.c" "$MUT48/ui_clock.c" "$MUT48/gfx.c" "$UIOBJ/clk_data.o" -o "$MUT48/t" >"$MUT48/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない"; head -3 "$MUT48/cc.log"; rc=1; continue; }
+    if "$MUT48/t" --flicker >"$MUT48/run.log" 2>&1; then echo "  NG: 変異 [離しの標本数 ${n}] を試験が検出しなかった"; rc=1; else echo "  ok: 変異 [離しの標本数 ${n}] で試験が失敗した"; fi
+  done
+  result S48 $rc
 fi
 
 # ---------------------------------------------------------------- S49
@@ -1119,6 +1143,34 @@ if sel S49; then
   "$PY" -I "$ROOT/tools/gen_stock_assets.py" --check | grep -q "$STOCK_SHA" && echo "  株価の出力の sha256 は変わらない" || { echo "  NG: gen_stock_assets.py --check の sha256 が変わった"; rc=1; }
   "$PY" -I "$ROOT/tools/gen_clock_assets.py" --check | grep -q "$CLOCK_SHA" && echo "  時計・天気の出力の sha256 は変わらない" || { echo "  NG: gen_clock_assets.py --check の sha256 が変わった"; rc=1; }
   result S49 $rc
+fi
+
+# ---------------------------------------------------------------- S50
+if sel S50; then
+  echo "### S50 バックライトの HW PWM ドライバ bl_pwm.c(docs/design.md §15.2・H-B8。Phase 8b): 実 FIT ヘッダ + レジスタ(GPTW1・PORT6・MPC・SYSTEM)だけを偽の変数にして bl_pwm.c を実行。bl_start(100) の最終値(実機 G-1 と同じ)と書込み順・bl_set_duty は GTCCRE と OBDTY だけ・0% / 100% / 1〜4 → 5 / 101 以上 → 100・計算の失敗で GPIO の High に戻る・[hw] の元の値。変異 4 か所を検出する"
+  rc=0
+  out="$("$CC" $STD -Wall -Wextra $RXDEF -I"$APP" -I"$HERE" $FIT_INC "$HERE/test_bl_pwm.c" "$APP/bright_core.c" "$APP/app_logfmt.c" $LDX -o "$BUILD/test_bl_pwm" 2>&1)"; crc=$?
+  echo "$out" | grep -E "(src/app/|tests/host/).*(warning|error)" | head -20
+  [ $crc -eq 0 ] || { echo "$out" | head -20; rc=1; }
+  if echo "$out" | grep -E "(src/app/|tests/host/).*warning" >/dev/null; then echo "  NG: 製品コード側に警告"; rc=1; fi
+  [ -x "$BUILD/test_bl_pwm" ] && { "$BUILD/test_bl_pwm" || rc=1; }
+  MUT50="$BUILD/mut50"
+  mut50() { # $1=名前 $2=sed 式(bl_pwm.c に当てる)
+    rm -rf "$MUT50"; mkdir -p "$MUT50"
+    find "$APP" -maxdepth 1 \( -name '*.h' -o -name '*.c' \) ! -name wifi_secret.h -exec cp {} "$MUT50/" \;
+    cp "$MUT50/bl_pwm.c" "$MUT50/orig.bak"
+    sed -i "$2" "$MUT50/bl_pwm.c"
+    if cmp -s "$MUT50/bl_pwm.c" "$MUT50/orig.bak"; then echo "  NG: 変異が当たっていない: $1"; rc=1; return; fi
+    cp "$HERE/test_bl_pwm.c" "$HERE/test_framework.h" "$MUT50/"
+    sed -i 's#"../../src/app/bl_pwm.c"#"bl_pwm.c"#' "$MUT50/test_bl_pwm.c"
+    "$CC" $STD $RXDEF -I"$MUT50" $FIT_INC "$MUT50/test_bl_pwm.c" "$MUT50/bright_core.c" "$MUT50/app_logfmt.c" $LDX -o "$MUT50/t" >"$MUT50/cc.log" 2>&1 || { echo "  NG: 変異版がコンパイルできない: $1"; grep -E "error" "$MUT50/cc.log" | head -3; rc=1; return; }
+    if "$MUT50/t" >"$MUT50/run.log" 2>&1; then echo "  NG: 変異 [$1] を試験が検出しなかった(合格してしまった)"; rc=1; else echo "  ok: 変異 [$1] で試験が失敗した($(grep -c 'FAIL' "$MUT50/run.log") 件)"; fi
+  }
+  mut50 "bl_set_duty が GTPR も書き直す" 's/^    GPTW1.GTUDDTYC.BIT.OBDTY = p.obdty;$/    GPTW1.GTUDDTYC.BIT.OBDTY = p.obdty; GPTW1.GTPR = 1u;/'
+  mut50 "ピン切り替えで PMR = 0 を書かない(P67PFS を PMR = 1 のまま書く)" 's/^    PORT6.PMR.BIT.B7 = 0u;$/    (void)0;/'
+  mut50 "デューティの 1〜4 を 5 にそろえない" 's/(d < (uint8_t)BRIGHT_MIN_PCT) ? (uint8_t)BRIGHT_MIN_PCT :/(d < (uint8_t)BRIGHT_MIN_PCT) ? d :/'
+  mut50 "フェイルセーフが GPIO の Low に戻す(消灯してしまう)" 's/    pin_to_gpio(true);/    pin_to_gpio(false);/'
+  result S50 $rc
 fi
 
 echo "================ 集計: PASS=$PASSES FAIL=$FAILS SKIP(未実施)=$SKIPS SUSPECT(不具合の可能性)=$SUSPECTS ${FAILED_LIST:+(失敗:$FAILED_LIST)}"

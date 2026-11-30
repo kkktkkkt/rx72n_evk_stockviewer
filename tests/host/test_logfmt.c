@@ -613,54 +613,101 @@ int main(void)
         CHECK(strlen("[scr] to=clock pal=8 clk=2359 kind=thunder temp=-99 tick=4294967295\r\n") < 100u);   /* 最長の行は約 70 バイト */
     }
 
-    TEST("H-N5 applog_fmt_bl(docs/design.md §14.4): 書式・全 mode x 全 cause・pct の整合・clk・最長の行・小バッファ・不正な名前");
+    TEST("H-B9 applog_fmt_bl(docs/design.md §15.9): 書式・全 mode x 全 cause x 全 slot・pct と cur・clk・最長の行・小バッファ・不正な名前・整合");
     {
         static const char *const modes[3]  = { "on", "dim", "off" };
-        static const char *const causes[7] = { "boot", "night", "day", "touch", "timeout", "uart", "state" };
-        static const uint8_t pcts[3] = { 100u, 10u, 0u };
-        char b[APPLOG_LINE_MAX], want[128];
-        unsigned m, c;
+        static const char *const causes[9] = { "boot", "slot", "touch", "timeout", "uart", "state", "adj", "prev", "reach" };
+        static const char *const slots[5]  = { "morn", "day", "eve", "night", "none" };
+        static const uint8_t pcts[3] = { 100u, 5u, 0u };
+        char b[APPLOG_LINE_MAX], want[160];
+        unsigned m, c, sl;
         size_t n, len, sz;
         int ok = 1;
 
         for (m = 0u; m < 3u; m++) {
-            for (c = 0u; c < 7u; c++) {
-                n = applog_fmt_bl(b, sizeof b, modes[m], causes[c], pcts[m], 1380u, 123u);
-                (void)snprintf(want, sizeof want, "[bl] mode=%s cause=%s pct=%u clk=2300 tick=123\r\n", modes[m], causes[c], (unsigned)pcts[m]);
-                if ((n != strlen(want)) || (strcmp(b, want) != 0) || !line_ascii_ok(b, n)) { ok = 0; }
+            for (c = 0u; c < 9u; c++) {
+                for (sl = 0u; sl < 5u; sl++) {
+                    n = applog_fmt_bl(b, sizeof b, modes[m], causes[c], pcts[m], 37u, slots[sl], 1380u, 123u);
+                    (void)snprintf(want, sizeof want, "[bl] mode=%s cause=%s pct=%u cur=37 slot=%s clk=2300 tick=123\r\n", modes[m], causes[c], (unsigned)pcts[m], slots[sl]);
+                    if ((n != strlen(want)) || (strcmp(b, want) != 0) || !line_ascii_ok(b, n)) { ok = 0; }
+                }
             }
         }
         CHECK(ok);
-        n = applog_fmt_bl(b, sizeof b, "off", "night", 0u, 0xFFFFu, 0u);
-        CHECK_EQ(strcmp(b, "[bl] mode=off cause=night pct=0 clk=none tick=0\r\n"), 0);
-        n = applog_fmt_bl(b, sizeof b, "on", "boot", 100u, 1440u, 0u);
-        CHECK(strstr(b, "clk=none") != NULL);
-        n = applog_fmt_bl(b, sizeof b, "on", "day", 100u, 1439u, 0xFFFFFFFFu);
-        CHECK_EQ(strcmp(b, "[bl] mode=on cause=day pct=100 clk=2359 tick=4294967295\r\n"), 0);
-        CHECK(n < 100u);                                                  /* 最長の行は約 60 バイト */
-        n = applog_fmt_bl(b, sizeof b, "on", "boot", 0u, 0u, 0u);        /* mode と pct が合わない */
+        n = applog_fmt_bl(b, sizeof b, "off", "slot", 0u, 0u, "night", 0xFFFFu, 0u);
+        CHECK_EQ(strcmp(b, "[bl] mode=off cause=slot pct=0 cur=0 slot=night clk=none tick=0\r\n"), 0);
+        n = applog_fmt_bl(b, sizeof b, "on", "boot", 100u, 100u, "none", 1440u, 0u);
+        CHECK_EQ(strcmp(b, "[bl] mode=on cause=boot pct=100 cur=100 slot=none clk=none tick=0\r\n"), 0);
+        n = applog_fmt_bl(b, sizeof b, "dim", "reach", 5u, 5u, "night", 1439u, 0xFFFFFFFFu);
+        CHECK_EQ(strcmp(b, "[bl] mode=dim cause=reach pct=5 cur=5 slot=night clk=2359 tick=4294967295\r\n"), 0);
+        CHECK(n < 100u);                                                  /* 最長の行は約 80 バイト */
+        CHECK(strlen("[bl] mode=dim cause=timeout pct=100 cur=100 slot=morn clk=2359 tick=4294967295\r\n") < 100u);
+        n = applog_fmt_bl(b, sizeof b, "on", "boot", 0u, 0u, "day", 0u, 0u);        /* mode と pct が合わない */
         CHECK_EQ(n, 0); CHECK_EQ(b[0], 0);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "off", "boot", 100u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "dim", "boot", 0u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "dim", "boot", 100u, 0u, 0u), 0);
-        CHECK(applog_fmt_bl(b, sizeof b, "dim", "boot", 50u, 0u, 0u) > 0u);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "boot", 101u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "bright", "boot", 100u, 0u, 0u), 0);   /* 名前は決まったものだけ */
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "wifi", 100u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, NULL, "boot", 100u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", NULL, 100u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(NULL, 10u, "on", "boot", 100u, 0u, 0u), 0);
-        CHECK_EQ(applog_fmt_bl(b, 0u, "on", "boot", 100u, 0u, 0u), 0);
-        len = strlen("[bl] mode=on cause=boot pct=100 clk=0000 tick=0\r\n");
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "off", "boot", 100u, 0u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "dim", "boot", 0u, 0u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "dim", "boot", 100u, 0u, "day", 0u, 0u), 0);
+        CHECK(applog_fmt_bl(b, sizeof b, "dim", "boot", 50u, 0u, "day", 0u, 0u) > 0u);
+        CHECK(applog_fmt_bl(b, sizeof b, "dim", "touch", 30u, 30u, "night", 0u, 0u) > 0u);       /* 起こし(30%) */
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "boot", 101u, 0u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "boot", 100u, 101u, "day", 0u, 0u), 0);        /* cur は 0〜100 */
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "bright", "boot", 100u, 100u, "day", 0u, 0u), 0);    /* 名前は決まったものだけ */
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "wifi", 100u, 100u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "night", 100u, 100u, "day", 0u, 0u), 0);       /* 7a の cause は廃止 */
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "boot", 100u, 100u, "noon", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, NULL, "boot", 100u, 100u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", NULL, 100u, 100u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, sizeof b, "on", "boot", 100u, 100u, NULL, 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(NULL, 10u, "on", "boot", 100u, 100u, "day", 0u, 0u), 0);
+        CHECK_EQ(applog_fmt_bl(b, 0u, "on", "boot", 100u, 100u, "day", 0u, 0u), 0);
+        len = strlen("[bl] mode=on cause=boot pct=100 cur=100 slot=day clk=0000 tick=0\r\n");
         for (sz = 1u; sz <= len + 1u; sz++) {                            /* 小バッファ: 部分行を残さない */
             memset(b, POISON, sizeof b);
-            n = applog_fmt_bl(b, sz, "on", "boot", 100u, 0u, 0u);
+            n = applog_fmt_bl(b, sz, "on", "boot", 100u, 100u, "day", 0u, 0u);
             if (sz <= len) { if ((n != 0u) || (b[0] != 0)) { ok = 0; } }
             else           { if (n != len) { ok = 0; } }
         }
         CHECK(ok);
         n = applog_fmt_help(b, sizeof b);                                /* [help] は変えない */
         CHECK_EQ(strcmp(b, "[help] s=state x=update ?=help\r\n"), 0);
+    }
+
+    TEST("H-B9 applog_fmt_hw(§15.9): [hw] の書式(R-HW)・数値だけ・全ビットの 0/1・16 進の桁・最長の行・小バッファ・不正な値");
+    {
+        applog_hw_t hw;
+        char b[APPLOG_LINE_MAX];
+        size_t n, len, sz;
+        int ok = 1;
+
+        memset(&hw, 0, sizeof hw);
+        hw.pmr = 1u; hw.pdr = 1u; hw.podr = 0u; hw.pidr = 1u; hw.p67pfs = 0x1Eu; hw.mstpa7 = 0u;
+        hw.gtcr = 1u; hw.gtior = 0x01190000u; hw.gtpr = 5999u; hw.gtccrb = 300u; hw.gtcnt = 1234u;
+        n = applog_fmt_hw(b, sizeof b, &hw);
+        CHECK_EQ(strcmp(b, "[hw] P67 pmr=1 pdr=1 podr=0 pidr=1 pfs=0x1e mstpa7=0 gtcr=0x00000001 gtior=0x01190000 gtpr=5999 gtccrb=300 gtcnt=1234\r\n"), 0);
+        CHECK_EQ(n, strlen(b));
+        CHECK(line_ascii_ok(b, n));
+        memset(&hw, 0, sizeof hw);                                       /* GPTW が止まっている(mstpa7 = 1)ときの値 */
+        hw.mstpa7 = 1u; hw.p67pfs = 0u;
+        n = applog_fmt_hw(b, sizeof b, &hw);
+        CHECK_EQ(strcmp(b, "[hw] P67 pmr=0 pdr=0 podr=0 pidr=0 pfs=0x00 mstpa7=1 gtcr=0x00000000 gtior=0x00000000 gtpr=0 gtccrb=0 gtcnt=0\r\n"), 0);
+        hw.pmr = 1u; hw.pdr = 1u; hw.podr = 1u; hw.pidr = 1u; hw.p67pfs = 0xFFu; hw.gtcr = 0xFFFFFFFFu; hw.gtior = 0xFFFFFFFFu; hw.gtpr = 0xFFFFFFFFu; hw.gtccrb = 0xFFFFFFFFu; hw.gtcnt = 0xFFFFFFFFu;
+        n = applog_fmt_hw(b, sizeof b, &hw);
+        CHECK(n > 0u); CHECK(n < 160u);                                  /* 最長の行は約 140 バイト */
+        CHECK(strstr(b, "gtcr=0xffffffff gtior=0xffffffff gtpr=4294967295 gtccrb=4294967295 gtcnt=4294967295") != NULL);
+        CHECK_EQ(applog_fmt_hw(b, sizeof b, NULL), 0);
+        CHECK_EQ(applog_fmt_hw(NULL, 10u, &hw), 0);
+        CHECK_EQ(applog_fmt_hw(b, 0u, &hw), 0);
+        hw.pmr = 2u; CHECK_EQ(applog_fmt_hw(b, sizeof b, &hw), 0); CHECK_EQ(b[0], 0); hw.pmr = 1u;
+        hw.mstpa7 = 2u; CHECK_EQ(applog_fmt_hw(b, sizeof b, &hw), 0); hw.mstpa7 = 1u;
+        len = applog_fmt_hw(b, sizeof b, &hw);
+        for (sz = 1u; sz <= len + 1u; sz++) {                            /* 小バッファ: 部分行を残さない */
+            char c2[APPLOG_LINE_MAX];
+            memset(c2, POISON, sizeof c2);
+            n = applog_fmt_hw(c2, sz, &hw);
+            if (sz <= len) { if ((n != 0u) || (c2[0] != 0)) { ok = 0; } }
+            else           { if (n != len) { ok = 0; } }
+        }
+        CHECK(ok);
     }
 
     TEST("applog_err_changed");

@@ -217,22 +217,37 @@ size_t applog_fmt_scr(char *buf, size_t size, bool to_clock, uint8_t pal, uint16
     return pos;
 }
 
-size_t applog_fmt_bl(char *buf, size_t size, const char *mode, const char *cause, uint8_t pct, uint16_t clk_min, uint32_t tick)
+/* 名前の表の中の添字(なければ n) */
+static unsigned name_idx(const char *const *tbl, unsigned n, const char *name)
+{
+    unsigned i;
+
+    for (i = 0u; i < n; i++) {
+        if (strcmp(name, tbl[i]) == 0) {
+            return i;
+        }
+    }
+    return n;
+}
+
+size_t applog_fmt_bl(char *buf, size_t size, const char *mode, const char *cause, uint8_t pct, uint8_t cur, const char *slot, uint16_t clk_min, uint32_t tick)
 {
     static const char *const modes[3]  = { "on", "dim", "off" };
-    static const char *const causes[7] = { "boot", "night", "day", "touch", "timeout", "uart", "state" };
-    unsigned i, mi = 3u, ci = 7u;
+    static const char *const causes[9] = { "boot", "slot", "touch", "timeout", "uart", "state", "adj", "prev", "reach" };
+    static const char *const slots[5]  = { "morn", "day", "eve", "night", "none" };
+    unsigned mi, ci, si;
     char clk[8];
 
     if (!arg_ok(buf, size)) {
         return 0u;
     }
-    if ((mode == NULL) || (cause == NULL)) {
+    if ((mode == NULL) || (cause == NULL) || (slot == NULL)) {
         return fin(buf, size, 0);
     }
-    for (i = 0u; i < 3u; i++) { if (strcmp(mode, modes[i]) == 0) { mi = i; } }
-    for (i = 0u; i < 7u; i++) { if (strcmp(cause, causes[i]) == 0) { ci = i; } }
-    if ((mi > 2u) || (ci > 6u) || (pct > 100u) || ((mi == 0u) && (pct != 100u)) || ((mi == 2u) && (pct != 0u)) ||
+    mi = name_idx(modes, 3u, mode);
+    ci = name_idx(causes, 9u, cause);
+    si = name_idx(slots, 5u, slot);
+    if ((mi > 2u) || (ci > 8u) || (si > 4u) || (pct > 100u) || (cur > 100u) || ((mi == 0u) && (pct != 100u)) || ((mi == 2u) && (pct != 0u)) ||
         ((mi == 1u) && ((pct == 0u) || (pct == 100u)))) {
         return fin(buf, size, 0);
     }
@@ -241,8 +256,21 @@ size_t applog_fmt_bl(char *buf, size_t size, const char *mode, const char *cause
     } else {
         (void)snprintf(clk, sizeof clk, "%02u%02u", (unsigned)(clk_min / 60u), (unsigned)(clk_min % 60u));
     }
-    return fin(buf, size, snprintf(buf, size, "[bl] mode=%s cause=%s pct=%u clk=%s tick=%lu\r\n",
-                                   modes[mi], causes[ci], (unsigned)pct, clk, (unsigned long)tick));
+    return fin(buf, size, snprintf(buf, size, "[bl] mode=%s cause=%s pct=%u cur=%u slot=%s clk=%s tick=%lu\r\n",
+                                   modes[mi], causes[ci], (unsigned)pct, (unsigned)cur, slots[si], clk, (unsigned long)tick));
+}
+
+size_t applog_fmt_hw(char *buf, size_t size, const applog_hw_t *hw)
+{
+    if (!arg_ok(buf, size) || (hw == NULL)) {
+        return 0u;
+    }
+    if ((hw->pmr > 1u) || (hw->pdr > 1u) || (hw->podr > 1u) || (hw->pidr > 1u) || (hw->mstpa7 > 1u)) {
+        return 0u;
+    }
+    return fin(buf, size, snprintf(buf, size, "[hw] P67 pmr=%u pdr=%u podr=%u pidr=%u pfs=0x%02x mstpa7=%u gtcr=0x%08lx gtior=0x%08lx gtpr=%lu gtccrb=%lu gtcnt=%lu\r\n",
+                                   (unsigned)hw->pmr, (unsigned)hw->pdr, (unsigned)hw->podr, (unsigned)hw->pidr, (unsigned)hw->p67pfs, (unsigned)hw->mstpa7,
+                                   (unsigned long)hw->gtcr, (unsigned long)hw->gtior, (unsigned long)hw->gtpr, (unsigned long)hw->gtccrb, (unsigned long)hw->gtcnt));
 }
 
 size_t applog_fmt_err(char *buf, size_t size, uint32_t code, uint32_t detail)

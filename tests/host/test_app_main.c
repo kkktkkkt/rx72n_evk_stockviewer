@@ -135,8 +135,17 @@ lcd_flip_t lcd_flip_pal(uint8_t i, const uint32_t *pal)
 }
 bool lcd_flip_busy(void) { return g_busy > 0; }
 uint32_t lcd_underflow_poll(void) { return 0u; }
-static unsigned g_n_bl; static uint8_t g_bl_lv[32];       /* lcd_bl_set の呼び出し(7a) */
-void lcd_bl_set(uint8_t level) { if (g_n_bl < sizeof g_bl_lv) { g_bl_lv[g_n_bl] = level; } g_n_bl++; }
+static unsigned g_n_bl, g_n_bl_start, g_n_hw; static uint8_t g_bl_lv[256];       /* lcd_bl_set の呼び出し(8b)/ lcd_bl_start の回数 / bl_read_hw_status の回数 */
+#if APP_BRIGHT
+bool lcd_bl_start(void) { g_n_bl_start++; return true; }
+void lcd_bl_set(uint8_t pct) { if (g_n_bl < sizeof g_bl_lv) { g_bl_lv[g_n_bl] = pct; } g_n_bl++; }
+void bl_read_hw_status(applog_hw_t *hw)
+{
+    memset(hw, 0, sizeof *hw);
+    g_n_hw++;
+    hw->pmr = 1u; hw->pdr = 1u; hw->pidr = 1u; hw->p67pfs = 0x1Eu; hw->gtcr = 1u; hw->gtior = 0x01190000u; hw->gtpr = 5999u; hw->gtccrb = 5999u; hw->gtcnt = 77u;
+}
+#endif
 
 static const nav_sample_t *g_touch_script;        /* 1 tick に 1 標本。tick 番号 = 配列の添字 + g_touch_t0 */
 static unsigned g_touch_n; static uint32_t g_touch_t0;
@@ -312,7 +321,10 @@ int main(void)
     CHECK_EQ(g_n_wx_poll, g_iter - 1u);
     CHECK_EQ(count_prefix("[hb] "), 1);
     CHECK_EQ(g_drops, 0);
-    CHECK_EQ(g_n_bl, 0);                          /* 昼なので変化なし。LCD が使えない時は lcd_bl_set を呼ばない(7a) */
+    CHECK_EQ(g_n_bl, 0);                          /* 昼なので変化なし */
+#if APP_BRIGHT
+    CHECK_EQ(g_n_bl_start, lcd_ok);               /* LCD が使えない時は lcd_bl_start も lcd_bl_set も呼ばない(失敗を隠さない)。使えるなら 1 回 */
+#endif
     TEST_REPORT("test_app_main(初期化の失敗)");
 }
 
@@ -400,92 +412,148 @@ int main(void)
     TEST_REPORT("test_app_main(6d 結合: 製品 + clk_ui)");
 }
 
-/* ================================================================ 7a 夜間のバックライト(製品 + 窓の注入。docs/design.md §14.8 H-N2 の結合) */
-#elif defined(T_NIGHT)
+/* ================================================================ 8b 輝度(製品 + 時刻の注入。docs/design.md §15.10 H-B3 の結合)。bright5 = 夜 5%(既定)、bright0 = -DAPP_BRIGHT_V_NIGHT=0 */
+#elif defined(T_BRIGHT)
 
-static nav_sample_t g_tp[3700];
-static unsigned g_flips_100, g_flips_200, g_polls_100;
+static nav_sample_t g_tp[12000];
 
-static void night_tick(uint32_t t)
+static void bright_tick(uint32_t t)
 {
-    if (t == 50u)   { g_stk.clock_min = 720u; }                 /* 時刻が分かった(昼) */
-    if (t == 100u)  { g_stk.clock_min = 1380u; g_flips_100 = g_flip_n; g_polls_100 = g_n_wx_poll; }   /* 23:00 = 窓に入る */
-    if (t == 200u)  { g_flips_200 = g_flip_n; }
-    if (t == 7000u) { g_stk.clock_min = 720u; }                 /* 窓が終わる */
+    if (t == 50u)    { g_stk.clock_min = 720u; }               /* 時刻が分かった(昼) */
+    if (t == 100u)   { g_stk.clock_min = 1380u; }              /* 23:00 = 夜 */
+#if APP_BRIGHT_V_NIGHT == 0
+    if (t == 12000u) { g_stk.clock_min = 720u; }               /* 12:00 = 昼 */
+#else
+    if (t == 4000u)  { g_stk.clock_min = 720u; }
+#endif
+}
+
+/* "[bl] mode=<..> cause=<c> pct=<p> cur=<u> slot=<s> clk=<hhmm> tick=<t>" の行がある */
+static bool has_bl(const char *mode, const char *cause, unsigned pct, unsigned cur, const char *slot, const char *clk, unsigned tick)
+{
+    char want[160];
+
+    (void)snprintf(want, sizeof want, "[bl] mode=%s cause=%s pct=%u cur=%u slot=%s clk=%s tick=%u\r\n", mode, cause, pct, cur, slot, clk, tick);
+    return find_line(want, 0) >= 0;
 }
 
 int main(void)
 {
-    static const cmd_t cmds[] = { { 6800u, 'x' }, { 7100u, 'b' }, { 7200u, 'b' }, { 7300u, 'b' }, { 7400u, 's' } };
     stk_view_t v;
-    unsigned i, nb_before;
-    int a, b2;
+    unsigned i, bad;
 
     memset(&v, 0, sizeof v);
     v.net = STK_NET_ON; v.have_any = 1u; v.clock_min = (uint16_t)STK_NONE16; v.upd_min = 552u;
     v.row[0].have = 1u; v.row[0].price_x100 = 243300; v.row[0].diff_x100 = 5500; v.row[0].pct_bp = 231; v.row[0].mkt = STK_MKT_TRADING;
     g_stk = v;
-    for (i = 0u; i < 3700u; i++) { g_tp[i].pressed = false; g_tp[i].points = 0u; g_tp[i].x = 0u; g_tp[i].y = 0u; }
-    g_tp[200].pressed = true; g_tp[200].points = 1u; g_tp[201] = g_tp[200];       /* 消灯中の押下(2 標本 + 離し)= 起こすだけ */
-    g_tp[3400] = g_tp[200]; g_tp[3401] = g_tp[200];                                /* 消灯に戻った直後の押下 = また起こすだけ */
-    g_tp[3600] = g_tp[200]; g_tp[3601] = g_tp[200];                                /* 点灯中の押下 = 普通のタップ */
-    g_touch_script = g_tp; g_touch_n = 3700u; g_touch_t0 = 0u;
-    g_cmds = cmds; g_ncmds = sizeof cmds / sizeof cmds[0];
-    g_on_tick = night_tick;
+    for (i = 0u; i < 12000u; i++) { g_tp[i].pressed = false; g_tp[i].points = 0u; g_tp[i].x = 0u; g_tp[i].y = 0u; }
+    g_touch_script = g_tp; g_touch_n = 12000u; g_touch_t0 = 0u;
+    g_on_tick = bright_tick;
     memset(g_fb, 0xCC, sizeof g_fb);
 
-    run(7600u);
+#if APP_BRIGHT_V_NIGHT == 0
+    {
+        static const cmd_t cmds[] = { { 5750u, 'x' }, { 14200u, 's' } };
+        g_tp[2200].pressed = true; g_tp[2200].points = 1u; g_tp[2201] = g_tp[2200];     /* 完全消灯中の押下(2 標本 + 離し 3 標本)= 起こすだけ */
+        g_tp[5800] = g_tp[2200]; g_tp[5801] = g_tp[2200];                                /* 消灯に戻った後の押下 = また起こすだけ */
+        g_tp[6800] = g_tp[2200]; g_tp[6801] = g_tp[2200];                                /* 起きている間の押下 = 普通のタップ(30 秒が延びる) */
+        g_cmds = cmds; g_ncmds = sizeof cmds / sizeof cmds[0];
+        run(14500u);
 
-    TEST("7a 起動: [bl] mode=on cause=boot が [perf] の後に 1 行。時刻が未同期の間(tick 0〜49)と昼(50〜99)は消えない");
-    check_boot_lines();
-    CHECK_EQ(find_line("[bl] mode=on cause=boot pct=100 clk=none tick=0\r\n", 0), find_line("[perf] n=", 0) + 1);   /* [perf] の次(wx_init の偽物は行を出さない)*/
-    CHECK_EQ(find_line("[bl] ", 0), find_line("[bl] mode=on cause=boot", 0));
-    a = find_line("[bl] mode=off cause=night pct=0 clk=2300 tick=100\r\n", 0);
-    CHECK(a > 0);
-    CHECK_EQ(g_bl_lv[0], 0);                                                   /* 最初の lcd_bl_set = 消灯(level 0) */
+        TEST("8b 起動: lcd_bl_start 1 回・[bl] mode=on cause=boot cur=100 slot=none が [perf] の直後に 1 行。時刻が未同期の間(〜tick 49)と昼(50〜99)は [bl] が増えない");
+        check_boot_lines();
+        CHECK_EQ(g_n_bl_start, 1);
+        CHECK_EQ(find_line("[bl] mode=on cause=boot pct=100 cur=100 slot=none clk=none tick=0\r\n", 0), find_line("[perf] n=", 0) + 1);
+        CHECK_EQ(find_line("[bl] ", 0), find_line("[bl] mode=on cause=boot", 0));
+        CHECK(find_line("[bl] mode=off cause=slot", 0) > 0);
+        CHECK(has_bl("off", "slot", 0u, 100u, "night", "2300", 100u));              /* 夜 0%: 目標 0。cur は 100 から */
 
-    TEST("7a 窓の始まり(tick 100): 消灯。取得(wx_poll)・描画(入れ替え)・時計は止めない");
-    CHECK_EQ(g_flips_100 >= 1u, 1);
-    CHECK(g_flip_n > g_flips_100);                                              /* 消灯後も表示は更新される(時刻の変化で描き直した) */
-    CHECK_EQ(g_n_wx_poll, g_iter - 1u);
-    CHECK(g_n_wx_poll > g_polls_100 + 1000u);
+        TEST("8b なめらかな変化: 100 → 5 は 20 tick(200ms)ごとに 1%、tick 2000 に 5 へ。5 → 0 は 1 段で tick 2020 に着く = [bl] cause=reach 1 行。lcd_bl_set は 99 → 5 → 0 の 96 回");
+        CHECK(has_bl("off", "reach", 0u, 0u, "night", "2300", 2020u));
+        CHECK_EQ(g_bl_lv[0], 99); CHECK_EQ(g_bl_lv[1], 98); CHECK_EQ(g_bl_lv[94], 5); CHECK_EQ(g_bl_lv[95], 0);
+        bad = 0u; for (i = 1u; i < 95u; i++) { if (g_bl_lv[i] != g_bl_lv[i - 1u] - 1) { bad++; } }
+        CHECK_EQ(bad, 0);
 
-    TEST("7a 起こし: 消灯中の押下(tick 200・201)は [bl] mode=on cause=touch(tick 200)。[ev] も wx_request も出ない(飲み込まれた)");
-    a = find_line("[bl] mode=on cause=touch pct=100 clk=2300 tick=200\r\n", 0);
-    CHECK(a > 0);
-    CHECK_EQ(g_bl_lv[1], LCD_BL_STEPS);
-    CHECK(find_line("[ev] ", 0) > find_line("[bl] mode=on cause=touch pct=100 clk=2300 tick=3400", 0));   /* 最初の [ev] は 3400 の起こしより後 */
+        TEST("8b 起こし(完全消灯中のタッチ。tick 2200): [bl] mode=dim cause=touch pct=30 cur=30(即時)。[ev] も wx_request も出ない(離しの 3 標本目 tick 2204 まで飲み込む)");
+        CHECK(has_bl("dim", "touch", 30u, 30u, "night", "2300", 2200u));
+        CHECK_EQ(g_bl_lv[96], 30);
+        CHECK(has_bl("dim", "touch", 30u, 30u, "night", "2300", 5800u));            /* 消灯に戻った直後の押下(tick 5800)もまた起こすだけ */
 
-    TEST("7a 30 秒後(最後の押下 tick 201 + 3000 = tick 3201)に消灯 cause=timeout。3200 では点灯のまま");
-    a = find_line("[bl] mode=off cause=timeout pct=0 clk=2300 tick=3201\r\n", 0);
-    CHECK(a > 0);
+        TEST("8b 30 秒後(最後の押下 tick 2201 + 3000 = tick 5201)に目標 0 へ戻り始める cause=timeout(cur は 30 のまま)。30 → 5 は 25 段、5 → 0 が 1 段で tick 5721 に着く");
+        CHECK(has_bl("off", "timeout", 0u, 30u, "night", "2300", 5201u));
+        CHECK(has_bl("off", "reach", 0u, 0u, "night", "2300", 5721u));
+        CHECK_EQ(g_bl_lv[97], 29); CHECK_EQ(g_bl_lv[97 + 24], 5); CHECK_EQ(g_bl_lv[97 + 25], 0);
 
-    TEST("7a 消灯に戻った直後の押下(tick 3400)もまた起こすだけ(飲み込む)。点灯中の押下(tick 3600)は普通のタップ = [ev] btn=tap src=touch 1 行 + wx_request 1 回");
-    CHECK(find_line("[bl] mode=on cause=touch pct=100 clk=2300 tick=3400\r\n", 0) > 0);
-    CHECK_EQ(count_prefix("[ev] btn=tap src=touch\r\n"), 1);
-    CHECK(find_line("[bl] mode=off cause=timeout pct=0 clk=2300 tick=6601\r\n", 0) > find_line("[ev] btn=tap src=touch\r\n", 0));   /* 3601 + 3000 = 6601 の 30 秒後 */
+        TEST("8b UART x(tick 5750)は消灯中でも普通に効く(src=uart + wx_request)。起こさない。起きている間の押下(tick 6800)は普通のタップ(src=touch)で、30 秒が延びる(timeout は 6801 + 3000 = tick 9801)");
+        CHECK_EQ(count_prefix("[ev] btn=tap src=uart\r\n"), 1);
+        CHECK_EQ(count_prefix("[ev] btn=tap src=touch\r\n"), 1);
+        CHECK_EQ(g_n_req, 2);
+        CHECK_EQ(g_req_src[0], WX_SRC_UART); CHECK_EQ(g_req_src[1], WX_SRC_TOUCH);
+        CHECK(find_line("[ev] btn=tap src=touch\r\n", 0) > find_line("[bl] mode=dim cause=touch pct=30 cur=30 slot=night clk=2300 tick=5800", 0));
+        CHECK(has_bl("off", "timeout", 0u, 30u, "night", "2300", 9801u));
+        CHECK(has_bl("off", "reach", 0u, 0u, "night", "2300", 10321u));
 
-    TEST("7a UART x(tick 6800)は消灯中でも普通に効く(src=uart + wx_request)。起こさない([bl] は増えない)");
-    CHECK_EQ(count_prefix("[ev] btn=tap src=uart\r\n"), 1);
-    CHECK_EQ(g_n_req, 2);
-    CHECK_EQ(g_req_src[0], WX_SRC_TOUCH);
-    CHECK_EQ(g_req_src[1], WX_SRC_UART);
+        TEST("8b 昼(tick 12000): cause=slot pct=100 cur=0。0 → 5 が 1 段(tick 12020)、5 → 100 が 1%/200ms で tick 13920 に cause=reach。s(tick 14200)は cause=state と [hw] 1 行");
+        CHECK(has_bl("on", "slot", 100u, 0u, "day", "1200", 12000u));
+        CHECK(has_bl("on", "reach", 100u, 100u, "day", "1200", 13920u));
+        CHECK(has_bl("on", "state", 100u, 100u, "day", "1200", 14200u));
+        CHECK_EQ(count_prefix("[hw] P67 pmr=1 pdr=1 podr=0 pidr=1 pfs=0x1e mstpa7=0 gtcr=0x00000001 gtior=0x01190000 gtpr=5999 gtccrb=5999 gtcnt=77\r\n"), 1);
+        CHECK_EQ(count_prefix("[hw] "), 1); CHECK_EQ(g_n_hw, 1);
+        CHECK_EQ(count_prefix("[bl] "), 12);                                        /* boot slot reach touch timeout reach touch timeout reach slot reach state */
+        CHECK_EQ(g_n_bl, 246);                                                      /* 96 + 1 + 26 + 1 + 26 + 96 */
+        CHECK_EQ(g_bl_lv[g_n_bl - 1u], 100);
+        CHECK_EQ(g_n_wx_poll, g_iter - 1u);                                         /* 取得・描画は止めない */
+        CHECK(g_flip_n >= 1u);
+        CHECK_EQ(g_drops, 0);
+        CHECK_EQ(count_prefix("[err] "), 0);
+    }
+#else
+    {
+        static const cmd_t cmds[] = { { 2500u, 'b' }, { 2600u, 'b' }, { 2700u, 'b' }, { 2800u, 'b' }, { 2900u, 'b' }, { 3000u, 'b' }, { 3200u, 's' }, { 3400u, 'x' } };
+        g_tp[2200].pressed = true; g_tp[2200].points = 1u; g_tp[2201] = g_tp[2200];     /* 夜 5% のタッチ = 起こす必要がない普通のタップ */
+        g_cmds = cmds; g_ncmds = sizeof cmds / sizeof cmds[0];
+        run(6500u);
 
-    TEST("7a 窓の終わり(tick 7000)で点灯 cause=day。b: 消灯(uart)→ 点灯(uart)→ 自動(昼 = 変わらず行なし)。s は cause=state");
-    CHECK(find_line("[bl] mode=on cause=day pct=100 clk=1200 tick=7000\r\n", 0) > 0);
-    CHECK(find_line("[bl] mode=off cause=uart pct=0 clk=1200 tick=7100\r\n", 0) > 0);
-    CHECK(find_line("[bl] mode=on cause=uart pct=100 clk=1200 tick=7200\r\n", 0) > 0);
-    CHECK(find_line("[bl] mode=on cause=state pct=100 clk=1200 tick=7400\r\n", 0) > 0);
-    CHECK_EQ(count_prefix("[bl] "), 10);                                        /* boot, night, touch, timeout, touch, timeout, day, uart, uart, state */
-    CHECK_EQ(g_n_bl, 8);                                                        /* [bl] のうち state・boot 以外 */
-    b2 = 0; for (i = 0u; i < g_n_bl && i < sizeof g_bl_lv; i++) { if (g_bl_lv[i] != 0u && g_bl_lv[i] != LCD_BL_STEPS) { b2 = 1; } }
-    CHECK_EQ(b2, 0);
-    CHECK_EQ(g_bl_lv[0], 0); CHECK_EQ(g_bl_lv[1], LCD_BL_STEPS); CHECK_EQ(g_bl_lv[2], 0); CHECK_EQ(g_bl_lv[3], LCD_BL_STEPS);
-    CHECK_EQ(g_bl_lv[4], 0); CHECK_EQ(g_bl_lv[5], LCD_BL_STEPS); CHECK_EQ(g_bl_lv[6], 0); CHECK_EQ(g_bl_lv[7], LCD_BL_STEPS);
-    nb_before = 0u; (void)nb_before;
-    CHECK_EQ(g_drops, 0);
-    CHECK_EQ(count_prefix("[err] "), 0);
-    TEST_REPORT("test_app_main(夜間のバックライト)");
+        TEST("8b 起動と夜 5%: boot の行 1 つ、tick 100 に cause=slot pct=5 cur=100。100 → 5 は 95 段(20 tick ごと)で tick 2000 に cause=reach");
+        check_boot_lines();
+        CHECK_EQ(g_n_bl_start, 1);
+        CHECK(has_bl("on", "boot", 100u, 100u, "none", "none", 0u));
+        CHECK(has_bl("dim", "slot", 5u, 100u, "night", "2300", 100u));
+        CHECK(has_bl("dim", "reach", 5u, 5u, "night", "2300", 2000u));
+        CHECK_EQ(g_bl_lv[0], 99); CHECK_EQ(g_bl_lv[94], 5);
+        bad = 0u; for (i = 1u; i < 95u; i++) { if (g_bl_lv[i] != g_bl_lv[i - 1u] - 1) { bad++; } }
+        CHECK_EQ(bad, 0);
+
+        TEST("8b 夜 5% のタッチ(tick 2200)は起こさない: [bl] cause=touch が無く、普通のタップ([ev] btn=tap src=touch 1 行 + wx_request)");
+        CHECK_EQ(count_prefix("[bl] mode=dim cause=touch"), 0);
+        CHECK_EQ(count_prefix("[ev] btn=tap src=touch\r\n"), 1);
+        CHECK_EQ(g_req_src[0], WX_SRC_TOUCH);
+
+        TEST("8b b の巡回(tick 2500〜3000): 0・5・20・50・100・自動(夜 = 5)。毎回 cause=uart の 1 行と cur の即時の変化。lcd_bl_set は 0・5・20・50・100・5");
+        CHECK(has_bl("off", "uart", 0u, 0u, "night", "2300", 2500u));
+        CHECK(has_bl("dim", "uart", 5u, 5u, "night", "2300", 2600u));
+        CHECK(has_bl("dim", "uart", 20u, 20u, "night", "2300", 2700u));
+        CHECK(has_bl("dim", "uart", 50u, 50u, "night", "2300", 2800u));
+        CHECK(has_bl("on", "uart", 100u, 100u, "night", "2300", 2900u));
+        CHECK(has_bl("dim", "uart", 5u, 5u, "night", "2300", 3000u));
+        CHECK_EQ(g_bl_lv[95], 0); CHECK_EQ(g_bl_lv[96], 5); CHECK_EQ(g_bl_lv[97], 20); CHECK_EQ(g_bl_lv[98], 50); CHECK_EQ(g_bl_lv[99], 100); CHECK_EQ(g_bl_lv[100], 5);
+
+        TEST("8b s(tick 3200)は [bl] cause=state と [hw]。昼(tick 4000)で cause=slot pct=100 cur=5、5 → 100 は 95 段で tick 5900 に cause=reach。UART x は普通に効く");
+        CHECK(has_bl("dim", "state", 5u, 5u, "night", "2300", 3200u));
+        CHECK_EQ(count_prefix("[hw] "), 1);
+        CHECK(has_bl("on", "slot", 100u, 5u, "day", "1200", 4000u));
+        CHECK(has_bl("on", "reach", 100u, 100u, "day", "1200", 5900u));
+        CHECK_EQ(count_prefix("[bl] "), 12);                                        /* boot slot reach uart x6 state slot reach */
+        CHECK_EQ(g_n_bl, 196);                                                      /* 95 + 6 + 95 */
+        CHECK_EQ(g_bl_lv[g_n_bl - 1u], 100);
+        CHECK_EQ(count_prefix("[ev] btn=tap src=uart\r\n"), 1);
+        CHECK_EQ(g_n_req, 2);
+        CHECK_EQ(g_n_wx_poll, g_iter - 1u);
+        CHECK_EQ(g_drops, 0);
+        CHECK_EQ(count_prefix("[err] "), 0);
+    }
+#endif
+    TEST_REPORT("test_app_main(輝度)");
 }
 
 /* ================================================================ 製品(APP_WX = 1) */
@@ -599,13 +667,17 @@ int main(void)
     CHECK_EQ(n_ev, 2);
     CHECK_EQ(g_cmd_i, g_ncmds);                                           /* 文字は全部読まれた */
 
-    TEST("7a 夜間のバックライト: 起動直後に [bl] mode=on cause=boot を 1 行([perf]・wx_init の後)。s で cause=state。昼の間は lcd_bl_set を呼ばない。APP_NIGHT = 0 では [bl] も lcd_bl_set も無い");
-#if APP_NIGHT
+    TEST("8b 輝度: lcd_bl_start 1 回・起動直後に [bl] mode=on cause=boot を 1 行([perf]・wx_init の後)。s で cause=state と [hw] 1 行。昼の間は lcd_bl_set を呼ばない。APP_BRIGHT = 0 では [bl] も [hw] も lcd_bl_* も無い");
+#if APP_BRIGHT
     CHECK_EQ(count_prefix("[bl] "), 2);
-    CHECK(find_line("[bl] mode=on cause=boot pct=100 clk=none tick=0\r\n", 0) > find_line("[perf] n=", 0));
-    CHECK(find_line("[bl] mode=on cause=state pct=100 clk=0915 tick=320\r\n", 0) > 0);
+    CHECK(find_line("[bl] mode=on cause=boot pct=100 cur=100 slot=none clk=none tick=0\r\n", 0) > find_line("[perf] n=", 0));
+    CHECK(find_line("[bl] mode=on cause=state pct=100 cur=100 slot=day clk=0915 tick=320\r\n", 0) > 0);
+    CHECK_EQ(count_prefix("[hw] P67 pmr=1 pdr=1 podr=0 pidr=1 pfs=0x1e mstpa7=0 gtcr=0x00000001 gtior=0x01190000 gtpr=5999 gtccrb=5999 gtcnt=77\r\n"), 1);
+    CHECK_EQ(g_n_bl_start, 1);
 #else
     CHECK_EQ(count_prefix("[bl] "), 0);
+    CHECK_EQ(count_prefix("[hw] "), 0);
+    CHECK_EQ(g_n_bl_start, 0);
 #endif
     CHECK_EQ(g_n_bl, 0);
 

@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "wifi_sw.h"
 
 typedef enum { LCD_FLIP_OK = 0, LCD_FLIP_BUSY, LCD_FLIP_FAIL } lcd_flip_t;
 
@@ -31,8 +32,12 @@ bool lcd_flip_busy(void);
 /* GR2 アンダーフローを検出していれば 1 を返して検出をクリア。無ければ 0。呼ぶのは1秒に1回程度 */
 uint32_t lcd_underflow_poll(void);
 
-/* バックライトの点灯・消灯(docs/design.md §14)。level 0 = 消灯、1〜20(LCD_BL_STEPS)= 点灯。lcd_init が成功した後に呼ぶ。GLCDC・DISP には触れない */
-#define LCD_BL_STEPS (20u)
-void lcd_bl_set(uint8_t level);
+#if APP_BRIGHT
+/* バックライト(docs/design.md §15.2。HW PWM = GPTW1 / GTIOC1B → P67。20kHz)。どちらも lcd_init が成功した後に呼ぶ。GLCDC・DISP には触れない。
+ * lcd_bl_start: 1 回だけ。100% のまま PWM に切り替える(lcd_init が点けた点灯を引き継ぐ)。失敗は false(P67 は GPIO の High に戻り、APP_ERR_LCD_BL を記録)。
+ * lcd_bl_set: 0(消灯)か 5〜100(%)。1〜4 は 5、101 以上は 100 にそろう。lcd_bl_start の前は何もしない */
+bool lcd_bl_start(void);
+void lcd_bl_set(uint8_t pct);
+#endif
 
 #endif /* LCD_PANEL_H */

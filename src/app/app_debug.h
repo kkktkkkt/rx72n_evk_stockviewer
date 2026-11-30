@@ -34,6 +34,7 @@
 #define APP_ERR_WIFI_OPEN    (9u)   /* Wi-Fi 試作(wifi_at.c): SCI1 を開けない。err_detail = sci_err_t。[err] 行にだけ出す */
 #define APP_ERR_WIFI_RX      (10u)  /* Wi-Fi 試作: SCI1 の受信異常。err_detail = sci_cb_evt_t。[err] 行にだけ出す */
 #define APP_ERR_LCD_CLUT     (11u)  /* R_GLCDC_ClutUpdate_NoReflect 失敗(反映待ち以外)。err_detail = glcdc_err_t(lcd_flip_pal)。[err] 行にも出る */
+#define APP_ERR_LCD_BL       (12u)  /* バックライトの PWM の計算の失敗(bl_pwm.c。P67 を GPIO の High に戻した)。err_detail = 0 */
 
 typedef struct {
     uint32_t tick;              /* 10ms ごとに増える */

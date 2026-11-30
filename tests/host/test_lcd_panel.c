@@ -70,6 +70,10 @@ glcdc_err_t R_GLCDC_Control(glcdc_control_cmd_t cmd, void const * const p_args)
 }
 bool R_BSP_SoftwareDelay(uint32_t delay, bsp_delay_units_t units) { ev(EV_DELAY, delay, (uint32_t)units); return true; }
 void app_debug_set_err(uint32_t code, uint32_t detail) { g_err_code = code; g_err_detail = detail; }
+/* bl_pwm.c(HW PWM)の偽物: 呼び出しを記録するだけ。実物のレジスタ操作は test_bl_pwm.c(S49)で試験する */
+static unsigned g_bl_nstart, g_bl_nset; static uint8_t g_bl_start_arg, g_bl_set_arg; static bool g_bl_start_ret = true;
+bool bl_start(uint8_t duty_pct) { g_bl_nstart++; g_bl_start_arg = duty_pct; return g_bl_start_ret; }
+bool bl_set_duty(uint8_t duty_pct) { g_bl_nset++; g_bl_set_arg = duty_pct; return true; }
 
 glcdc_ctrl_t g_ctrl_blk;   /* r_glcdc_private.c が extern 参照する(本物は r_glcdc_rx.c) */
 
@@ -469,25 +473,23 @@ static void test_flip_pal(void)
 
 static void test_bl_set(void)
 {
-    TEST("H-N4 lcd_bl_set(7a): level 0 = P67 に点灯の反対を 1 回だけ書く、1〜LCD_BL_STEPS = 点灯の値を 1 回。P67 以外は書かない・向きも変えない。GLCDC は呼ばない");
+    TEST("H-B8 lcd_bl_start / lcd_bl_set(Phase 8b): bl_start(100) を 1 回・bl_set_duty に値をそのまま渡す薄い関数。GPIO・GLCDC は触らない。lcd_init の BL の書込み(点灯の値)は変わらない");
+    ev_reset(); g_bl_nstart = 0u; g_bl_nset = 0u;
+    CHECK(lcd_bl_start());
+    CHECK_EQ(g_bl_nstart, 1); CHECK_EQ(g_bl_start_arg, 100); CHECK_EQ(g_bl_nset, 0); CHECK_EQ(g_nev, 0);
+    g_bl_start_ret = false;
+    CHECK(!lcd_bl_start());                                         /* bl_start の失敗はそのまま返る(app_main が s_bl_ok = false にする) */
+    g_bl_start_ret = true;
+    ev_reset(); g_bl_nset = 0u;
+    lcd_bl_set(0u);   CHECK_EQ(g_bl_set_arg, 0);
+    lcd_bl_set(5u);   CHECK_EQ(g_bl_set_arg, 5);
+    lcd_bl_set(100u); CHECK_EQ(g_bl_set_arg, 100);
+    lcd_bl_set(37u);  CHECK_EQ(g_bl_set_arg, 37);                   /* なめらかな変化の途中の値はそのまま(5 刻みにそろえるのは bl_set_duty) */
+    CHECK_EQ(g_bl_nset, 4); CHECK_EQ(g_nev, 0);                     /* P67 の GPIO を書かない(HW PWM が P67 を持つ) */
     ev_reset();
-    lcd_bl_set(0u);
-    CHECK_EQ(g_nev, 1);
-    CHECK_EQ(g_ev[0].type, EV_WRITE); CHECK_EQ(g_ev[0].a, PIN_LCD_BACKLIGHT); CHECK_EQ(g_ev[0].b, LVL_OFF_BL);
-    CHECK(LVL_OFF_BL != LCD_BL_ON_LEVEL);
-    ev_reset();
-    lcd_bl_set(1u);
-    CHECK_EQ(g_nev, 1);
-    CHECK_EQ(g_ev[0].type, EV_WRITE); CHECK_EQ(g_ev[0].a, PIN_LCD_BACKLIGHT); CHECK_EQ(g_ev[0].b, LCD_BL_ON_LEVEL);
-    ev_reset();
-    lcd_bl_set((uint8_t)LCD_BL_STEPS);
-    CHECK_EQ(g_nev, 1);
-    CHECK_EQ(g_ev[0].a, PIN_LCD_BACKLIGHT); CHECK_EQ(g_ev[0].b, LCD_BL_ON_LEVEL);
-    CHECK_EQ(LCD_BL_STEPS, 20);
-    /* lcd_init の最後の書き込み(BL 点灯)は変わらず、lcd_bl_set(20) と同じ値 */
-    ev_reset();
-    CHECK(lcd_init());
+    CHECK(lcd_init());                                              /* lcd_init は変わらない: 最後の書込みは BL = 点灯の値(GPIO の High)で、bl_* を呼ばない */
     CHECK_EQ(g_ev[g_nev - 1u].a, PIN_LCD_BACKLIGHT); CHECK_EQ(g_ev[g_nev - 1u].b, LCD_BL_ON_LEVEL);
+    CHECK_EQ(g_bl_nstart, 2); CHECK_EQ(g_bl_nset, 4);
 }
 
 int main(void)

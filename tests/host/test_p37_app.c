@@ -1,6 +1,6 @@
-/* test_p37_app.c - 夜間消灯(Phase 7a)と時計・天気画面(Phase 6)の組み合わせの結合試験(テスト担当。docs/test-report.md の Phase 3〜7 の節)。
- *   test_app_main.c の T_NIGHT は時刻未同期の clk_ui で株価画面だけ、T_CLK_PRODUCT は夜間なしだった。ここは両方を同時に:
- *   本物の app_main.c・night_core.c・ui_logic.c・ui_render.c に、偽の LCD・タッチ・UART・clk_ui(時刻が同期した値)を与え、
+/* test_p37_app.c - 完全消灯(Phase 8b では「夜 0%」= -DAPP_BRIGHT_V_NIGHT=0。Phase 7a の夜間消灯を置き換えた)と時計・天気画面(Phase 6)の組み合わせの結合試験(テスト担当。docs/test-report.md の Phase 3〜7 の節)。
+ *   test_app_main.c の T_BRIGHT は時刻未同期の clk_ui で株価画面だけ、T_CLK_PRODUCT は輝度なしだった。ここは両方を同時に:
+ *   本物の app_main.c・bright_core.c・ui_logic.c・ui_render.c に、偽の LCD・タッチ・UART・clk_ui(時刻が同期した値)を与え、
  *   消灯中のタッチが時計・天気画面でも「起こすだけ」(更新要求なし・画面は戻らない・切り替えタイマに触らない)、起こしている間は普通のタップ、UART の x は消灯中も効く、を確かめる。
  *   偽物の部分(上の約 240 行)は test_app_main.c と同じ。 */
 #include <stdint.h>
@@ -130,8 +130,10 @@ lcd_flip_t lcd_flip_pal(uint8_t i, const uint32_t *pal)
 }
 bool lcd_flip_busy(void) { return g_busy > 0; }
 uint32_t lcd_underflow_poll(void) { return 0u; }
-static unsigned g_n_bl; static uint8_t g_bl_lv[32];       /* lcd_bl_set の呼び出し(7a) */
-void lcd_bl_set(uint8_t level) { if (g_n_bl < sizeof g_bl_lv) { g_bl_lv[g_n_bl] = level; } g_n_bl++; }
+static unsigned g_n_bl; static uint8_t g_bl_lv[128];      /* lcd_bl_set の呼び出し(8b) */
+bool lcd_bl_start(void) { return true; }
+void lcd_bl_set(uint8_t pct) { if (g_n_bl < sizeof g_bl_lv) { g_bl_lv[g_n_bl] = pct; } g_n_bl++; }
+void bl_read_hw_status(applog_hw_t *hw) { memset(hw, 0, sizeof *hw); }
 
 static const nav_sample_t *g_touch_script;        /* 1 tick に 1 標本。tick 番号 = 配列の添字 + g_touch_t0 */
 static unsigned g_touch_n; static uint32_t g_touch_t0;
@@ -271,9 +273,12 @@ static void check_boot_lines(void)
     CHECK(find_line("[perf] n=", p) == p + 1);                              /* [perf] は LCD が使える時だけ */
 #endif
 }
-/* ================================================================ 夜間消灯 x 時計・天気画面の結合(製品 + clk_ui の値の注入 + 実物の night_core・ui_logic) */
-#if !(APP_WX_PRODUCT && APP_NIGHT)
-#error "この試験は製品(APP_WX = 1)と APP_NIGHT = 1 の既定で書いてある"
+/* ================================================================ 完全消灯(夜 0%)x 時計・天気画面の結合(製品 + clk_ui の値の注入 + 実物の bright_core・ui_logic) */
+#if !(APP_WX_PRODUCT && APP_BRIGHT)
+#error "この試験は製品(APP_WX = 1)と APP_BRIGHT = 1 の既定で書いてある"
+#endif
+#if APP_BRIGHT_V_NIGHT != 0
+#error "この試験は -DAPP_BRIGHT_V_NIGHT=0(夜 = 完全消灯)で書いてある"
 #endif
 
 typedef struct { unsigned tick; int to_clock; } scr_t;
@@ -320,8 +325,8 @@ static unsigned scan_secrets(void)
 
 static void tick_fn(uint32_t t)
 {
-    if (t == 2600u) { g_stk.clock_min = 1380u; g_clk = clk_in(1380u); }      /* 23:00 = 窓に入る(時計・天気画面の最中) */
-    if (t == 9000u) { g_stk.clock_min = 360u;  g_clk = clk_in(360u); }       /* 06:00 = 窓が終わる(起こしている最中) */
+    if (t == 2600u) { g_stk.clock_min = 1380u; g_clk = clk_in(1380u); }      /* 23:00 = 夜(0%)に入る(時計・天気画面の最中) */
+    if (t == 9000u) { g_stk.clock_min = 420u;  g_clk = clk_in(420u); }       /* 07:00 = 朝(70%)。起こしている最中 */
 }
 
 static nav_sample_t g_tp[12100];
@@ -350,9 +355,9 @@ int main(void)
 
     run(12000u);
 
-    TEST("N-C1 起動: [bl] mode=on cause=boot が 1 行。時刻が分かっている昼は消えない。10 秒で最初の時計・天気画面(tick 1000)");
+    TEST("N-C1 起動: [bl] mode=on cause=boot が 1 行(cur=100 slot=none)。時刻が分かっている昼は消えない。10 秒で最初の時計・天気画面(tick 1000)");
     check_boot_lines();
-    CHECK(find_line("[bl] mode=on cause=boot pct=100 clk=none tick=0\r\n", 0) > 0);
+    CHECK(find_line("[bl] mode=on cause=boot pct=100 cur=100 slot=none clk=none tick=0\r\n", 0) > 0);
     nsc = scr_all(sc, 64u);
     CHECK(nsc >= 17u);
     {   /* 起動直後の最初の描き直し(tick 1。株価の表示値が起動中の値から変わる)の次が、10 秒後の時計・天気画面 */
@@ -361,51 +366,54 @@ int main(void)
         CHECK_EQ(first_clock, 1000);
     }
 
-    TEST("N-C2 窓に入る(tick 2600。時計・天気画面の最中): [bl] mode=off cause=night clk=2300。バックライト 0。画面の切り替えは止まらない(tick 3000 で株価へ)");
-    CHECK(find_line("[bl] mode=off cause=night pct=0 clk=2300 tick=2600\r\n", 0) > 0);
-    CHECK_EQ(g_bl_lv[0], 0);
+    TEST("N-C2 夜 0% に入る(tick 2600。時計・天気画面の最中): [bl] mode=off cause=slot pct=0 cur=100 clk=2300。cur は 20 tick ごとに 1% 下がる(tick 2620 で 99)。画面の切り替えは止まらない(tick 3000 で株価へ)");
+    CHECK(find_line("[bl] mode=off cause=slot pct=0 cur=100 slot=night clk=2300 tick=2600\r\n", 0) > 0);
+    CHECK_EQ(g_bl_lv[0], 99); CHECK_EQ(g_bl_lv[3], 96);
 
-    TEST("N-C3 消灯中・時計・天気画面でのタッチ(P1 = tick 2700・2701): 点灯して 30 秒の起こし([bl] cause=touch tick=2700)。[ev] btn=tap も更新要求も出ない。画面は時計・天気のまま(tick 3000 まで)で、株価へ戻らない");
-    CHECK(find_line("[bl] mode=on cause=touch pct=100 clk=2300 tick=2700\r\n", 0) > 0);
-    CHECK_EQ(g_bl_lv[1], LCD_BL_STEPS);
+    TEST("N-C3 目標 0% の間・時計・天気画面でのタッチ(P1 = tick 2700・2701): 30% で起こす([bl] cause=touch pct=30 cur=30 tick=2700。即時)。[ev] btn=tap も更新要求も出ない。画面は時計・天気のまま(tick 3000 まで)で、株価へ戻らない");
+    CHECK(find_line("[bl] mode=dim cause=touch pct=30 cur=30 slot=night clk=2300 tick=2700\r\n", 0) > 0);
+    CHECK_EQ(g_bl_lv[4], 30);
     {
         unsigned early = 0u;
         for (i = 0u; i < nsc; i++) { if (sc[i].tick >= 2600u && sc[i].tick < 3000u && !sc[i].to_clock) { early++; } }
         CHECK_EQ(early, 0);                                   /* 2600〜2999 に株価画面(to=stock)の行がない = 早く戻っていない */
     }
 
-    TEST("N-C4 起こしている間(時計・天気画面)のタッチ(P2 = tick 4100・4101): 普通のタップ = [ev] btn=tap src=touch 1 行 + wx_request 1 回 + 株価画面へ(tick 4104)。起こしは P2 の最後の押下 4101 + 3000 = 7101 まで延びる(5701 では消えない)");
+    TEST("N-C4 起こしている間(時計・天気画面)のタッチ(P2 = tick 4100・4101): 普通のタップ = [ev] btn=tap src=touch 1 行 + wx_request 1 回 + 株価画面へ(tick 4104)。起こしは P2 の最後の押下 4101 + 3000 = 7101 まで延びる(5701 では戻り始めない)。7101 から 30 → 0 へ(25 段 + 1 段で tick 7621 に cause=reach)");
     CHECK_EQ(count_prefix("[ev] btn=tap src=touch\r\n"), 1);
-    CHECK(find_line("[bl] mode=off cause=timeout pct=0 clk=2300 tick=5701\r\n", 0) < 0);
-    CHECK(find_line("[bl] mode=off cause=timeout pct=0 clk=2300 tick=7101\r\n", 0) > 0);
-    CHECK_EQ(g_bl_lv[2], 0);
+    CHECK(find_line("[bl] mode=off cause=timeout pct=0 cur=30 slot=night clk=2300 tick=5701\r\n", 0) < 0);
+    CHECK(find_line("[bl] mode=off cause=timeout pct=0 cur=30 slot=night clk=2300 tick=7101\r\n", 0) > 0);
+    CHECK(find_line("[bl] mode=off cause=reach pct=0 cur=0 slot=night clk=2300 tick=7621\r\n", 0) > 0);
+    CHECK_EQ(g_bl_lv[5], 29); CHECK_EQ(g_bl_lv[29], 5); CHECK_EQ(g_bl_lv[30], 0);
 
-    TEST("N-C5 UART の x(tick 7200。消灯中・株価画面): [ev] btn=tap src=uart + wx_request(src=uart)。起こさない(次の [bl] は tick 8300 のタッチ)");
+    TEST("N-C5 UART の x(tick 7200。目標 0%・株価画面): [ev] btn=tap src=uart + wx_request(src=uart)。起こさない(次の起こしは tick 8300 のタッチ)");
     CHECK_EQ(count_prefix("[ev] btn=tap src=uart\r\n"), 1);
     CHECK_EQ(g_n_req, 2);
     CHECK_EQ(g_req_src[0], WX_SRC_TOUCH);
     CHECK_EQ(g_req_src[1], WX_SRC_UART);
-    {   /* [bl] の行を順に並べる: boot・night 2600・touch 2700・timeout 7101・touch 8300 の 5 行だけ(7101 と 8300 の間に UART の x で増える行がない) */
-        static const char *const want_bl[5] = {
-            "[bl] mode=on cause=boot pct=100 clk=none tick=0\r\n",
-            "[bl] mode=off cause=night pct=0 clk=2300 tick=2600\r\n",
-            "[bl] mode=on cause=touch pct=100 clk=2300 tick=2700\r\n",
-            "[bl] mode=off cause=timeout pct=0 clk=2300 tick=7101\r\n",
-            "[bl] mode=on cause=touch pct=100 clk=2300 tick=8300\r\n" };
+    {   /* [bl] の行を順に並べる: boot・slot 2600・touch 2700・timeout 7101・reach 7621・touch 8300・slot 9000・reach 9800 の 8 行だけ(UART の x で増える行がない) */
+        static const char *const want_bl[8] = {
+            "[bl] mode=on cause=boot pct=100 cur=100 slot=none clk=none tick=0\r\n",
+            "[bl] mode=off cause=slot pct=0 cur=100 slot=night clk=2300 tick=2600\r\n",
+            "[bl] mode=dim cause=touch pct=30 cur=30 slot=night clk=2300 tick=2700\r\n",
+            "[bl] mode=off cause=timeout pct=0 cur=30 slot=night clk=2300 tick=7101\r\n",
+            "[bl] mode=off cause=reach pct=0 cur=0 slot=night clk=2300 tick=7621\r\n",
+            "[bl] mode=dim cause=touch pct=30 cur=30 slot=night clk=2300 tick=8300\r\n",
+            "[bl] mode=dim cause=slot pct=70 cur=30 slot=morn clk=0700 tick=9000\r\n",
+            "[bl] mode=dim cause=reach pct=70 cur=70 slot=morn clk=0700 tick=9800\r\n" };
         unsigned nb = 0u, mism = 0u;
         for (i = 0u; i < g_nlines; i++) {
-            if (strncmp(g_lines[i], "[bl] ", 5) == 0) { if (nb < 5u && strcmp(g_lines[i], want_bl[nb]) != 0) { mism++; } nb++; }
+            if (strncmp(g_lines[i], "[bl] ", 5) == 0) { if (nb < 8u && strcmp(g_lines[i], want_bl[nb]) != 0) { mism++; } nb++; }
         }
-        CHECK_EQ(nb, 5);
+        CHECK_EQ(nb, 8);
         CHECK_EQ(mism, 0);
     }
 
-    TEST("N-C6 消灯中・時計・天気画面でのタッチ(P3 = tick 8300): 起こすだけ。[ev] は増えない(touch は 1 のまま)。窓が終わっても(tick 9000)点灯のまま = [bl] は増えない。30 秒後(11301)に何も起きない");
+    TEST("N-C6 目標 0% に戻った後・時計・天気画面でのタッチ(P3 = tick 8300): 起こすだけ。[ev] は増えない(touch は 1 のまま)。朝になる(tick 9000)と起こしは終わり、30 → 70% へ 40 段(tick 9800 で到達)");
     CHECK_EQ(count_prefix("[ev] btn=tap src=touch\r\n"), 1);
-    CHECK_EQ(count_prefix("[bl] "), 5);                       /* boot・night・touch・timeout・touch */
-    CHECK(find_line("[bl] mode=on cause=day", 0) < 0);
-    CHECK_EQ(g_n_bl, 4);
-    CHECK_EQ(g_bl_lv[3], LCD_BL_STEPS);
+    CHECK_EQ(count_prefix("[bl] "), 8);
+    CHECK_EQ(g_n_bl, 72);                                     /* 4 + 1 + 26 + 1 + 40 */
+    CHECK_EQ(g_bl_lv[31], 30); CHECK_EQ(g_bl_lv[32], 31); CHECK_EQ(g_bl_lv[71], 70);
 
     TEST("N-C7 画面の切り替えの全記録: 消灯中も起こしている間も、タッチの飲み込みは切り替えタイマに触らない。切り替わった tick の列が期待(タップ 4104・UART x 7199 で最初からになる以外は 10 秒 / 5 秒の周期)と一致");
     for (i = 0u; i < nsc; i++) { if (ntr == 0u || tr[ntr - 1u].to_clock != sc[i].to_clock) { tr[ntr++] = sc[i]; } }
@@ -418,5 +426,5 @@ int main(void)
     CHECK_EQ(count_prefix("[err] "), 0);
     CHECK_EQ(g_n_wx_poll, g_iter - 1u);
     CHECK_EQ(scan_secrets(), 0);                          /* 全ログ行に本文の語・IP・MAC の形がない */
-    TEST_REPORT("test_p37_app(夜間消灯 x 時計・天気画面)");
+    TEST_REPORT("test_p37_app(完全消灯 x 時計・天気画面)");
 }

@@ -1,13 +1,13 @@
-/* test_p37_indep.c - Phase 3〜7(取得と予定表・時計・天気画面・天気の取得・夜間消灯)の「独立した」ホスト試験(テスト担当。docs/test-report.md の Phase 3〜7 の節)。
- *   コーディング担当の試験(test_wx_core / test_wx_weather / test_clk_core / test_ui_clock / test_night_core ほか)とは別の作り方で、設計書の規則を確かめる:
+/* test_p37_indep.c - Phase 3〜8b(取得と予定表・時計・天気画面・天気の取得・輝度)の「独立した」ホスト試験(テスト担当。docs/test-report.md の Phase 3〜7 の節)。
+ *   コーディング担当の試験(test_wx_core / test_wx_weather / test_clk_core / test_ui_clock / test_bright_core ほか)とは別の作り方で、設計書の規則を確かめる:
  *     A  天気コード・気温の整数化・表示値の鮮度を、設計の表から別に書いた規則と、全値(気温は int16 の全 65,536 値)で突き合わせる
  *     B  日付・時刻・気温の字番号の並び: 2020-01-01〜2099-12-31 の全日 x 3 時刻を、1 日ずつ数えた暦から作った期待と突き合わせる(うるう年・月末・年末・曜日)
  *     C  天気の解析: 0.01℃ 刻みの全気温(−60.04〜60.04℃)・全 WMO コード・キーの全順列・余計なキーを、別に作った応答で
  *     D  描画の幾何: 8 種の天気 x 気温 −99〜99(+ 天気なし)の全部で、面の外・パネルの外・時刻と日付の間に 1 画素も書かない。全分(1440)・全月日曜日(2,604)の字の範囲
  *     E  予定表の独立モデル(設計 §5.7・§13.6 の文章から別に書いた状態機械)と、乱数 + 境界の時刻で動きを突き合わせる(時刻の起点 0 と 32bit の折り返し付近)
- *     F  夜間消灯の性質(窓・起こし・30 秒・飲み込み)を、乱数走行で「実装を見ずに言える性質」として確かめる
+ *     F  輝度の性質(時間帯の目標・起こし・30 秒・飲み込み・cur の動き。Phase 8b)を、乱数走行で「実装を見ずに言える性質」として確かめる
  *     G  時計の同期(Date: の 1〜30 秒の逆戻りを採用しない)を 32bit の差のモデルと乱数で突き合わせる
- *     --suspect  落ちる試験(不具合の可能性)。通常の実行には入れない(run.sh の S48 は別枠(SUSPECT)で数える)
+ *     H  S-N1(離しの 3 標本)。Phase 7a では落ちる試験(SUSPECT)だったが、Phase 8b の対策で通常の試験に格上げした(--flicker で H だけ。run.sh の S48)
  *   標準 C のみ(FIT なし)。 */
 #include <stdint.h>
 #include <stdbool.h>
@@ -22,7 +22,7 @@
 #include "stk_core.h"
 #include "ui_logic.h"
 #include "ui_render.h"
-#include "night_core.h"
+#include "bright_core.h"
 #include "gfx.h"
 
 #if !APP_WX_WEATHER
@@ -599,78 +599,96 @@ static void t_e(void)
 }
 
 /* ============================================================ F */
+/* 実装を見ずに言える性質(Phase 8b で night_core の試験を bright_core に置き換えた): 時間帯ごとの目標・起こしの条件・30,000ms・飲み込み・cur の動き。
+ * 期待は、設計 §15.3 の表をそのまま別に書いた式(下の f_table)から作り、bright_core.c の関数を呼んで作らない */
+static uint8_t f_table(uint16_t clk, uint8_t night_val)        /* 朝 07:00〜09:00 = 70、昼 09:00〜17:00 = 100、夕 17:00〜22:00 = 45、夜 22:00〜07:00 = 夜の値、未同期 = 昼 */
+{
+    if (clk > 1439u) { return 100u; }
+    if (clk >= 420u && clk < 540u) { return 70u; }
+    if (clk >= 540u && clk < 1020u) { return 100u; }
+    if (clk >= 1020u && clk < 1320u) { return 45u; }
+    return night_val;
+}
+
 static void t_f(void)
 {
-    /* 実装を見ずに言える性質: 窓の外・未同期は点灯、窓の中は消灯。起こしたら最後のタッチの標本から 30,000ms 点灯。起こしの押下は渡さない(離すまで)。点灯中の押下は渡す */
     unsigned i, bad = 0, runs;
     uint32_t seeds[4] = { 1u, 77u, 12345u, 987654321u };
+    static const uint8_t fpct[6] = { 0u, 0u, 5u, 20u, 50u, 100u };      /* b の強制 1〜5 */
 
-    TEST("F1 夜間消灯の性質(乱数走行 4 x 40 万手): ① 自動のとき mode = 消灯 ⇔(窓の中 かつ 起こし中でない)② 渡された押下の時点で、画面は点灯していた(消灯中の押下は 1 つも渡っていない)③ 起こし中でない最初の押下は必ず飲み込まれる ④ 起こしは、最後の押下の標本から 29,999ms は続き 30,000ms で終わる ⑤ update が true ⇔ mode が変わった");
+    TEST("F0 既定の定数(設計 §15.3): 時間帯の始まり 420・540・1020・1320、値 70・100・45・5、1%/200ms、起こし 30%・30,000ms、離し 3 標本");
+    CHECK_EQ(APP_BRIGHT_T_MORN, 420); CHECK_EQ(APP_BRIGHT_T_DAY, 540); CHECK_EQ(APP_BRIGHT_T_EVE, 1020); CHECK_EQ(APP_BRIGHT_T_NIGHT, 1320);
+    CHECK_EQ(APP_BRIGHT_V_MORN, 70); CHECK_EQ(APP_BRIGHT_V_DAY, 100); CHECK_EQ(APP_BRIGHT_V_EVE, 45); CHECK_EQ(APP_BRIGHT_V_NIGHT, 5);
+    CHECK_EQ(APP_BRIGHT_SLEW_MS, 200); CHECK_EQ(APP_BRIGHT_WAKE_PCT, 30); CHECK_EQ(APP_BRIGHT_WAKE_MS, 30000); CHECK_EQ(BRIGHT_REL_N, 3);
+
+    TEST("F1 輝度の性質(乱数走行 4 x 40 万手。夜 5% と夜 0% の 2 通り): ① target = 起こし中なら 30、そうでなければ(自動 = 時間帯の表 / 強制 = 0・5・20・50・100)② 完全消灯の目標(0%)で起こしていない最初の押下は必ず飲み込まれ、渡された押下の時点で飲み込み中ではない ③ 目標が 0 でなければ(飲み込み中を除き)押下は必ず渡る ④ 起こしは最後の押下の標本から 29,999ms は続き(目標 0 のまま)30,000ms で終わる ⑤ TARGET のビット ⇔ 目標が変わった(または b)⑥ cur は 0 か 5〜100、即時(起こし・b)以外は 1 刻み(5 ↔ 0 は 1 段)");
     for (runs = 0; runs < 4; runs++) {
-        night_t n;
+        bright_t n;
         uint32_t now = (runs & 1u) ? 0xFFFE0000u : 0u, last_press = 0u;
         uint16_t clk = 600u;
-        bool woke = false, pressed = false;
+        uint8_t nv = (runs >= 2u) ? 0u : 5u, mbase = 100u;
+        bool woke = false, cancelled = false, pressed = false;
         g_rs = seeds[runs];
-        night_init(&n);
+        bright_init(&n);
+        n.val[3] = nv;
         for (i = 0; i < 400000u && bad < 8u; i++) {
-            uint8_t before_mode;
             uint32_t r = rnd_n(1000u);
-            bool passed = true, ch, was_off_unwoken;
+            bool passed, forced_now = false, was_awake, dark_unwoken, tchg, cchg;
+            uint8_t prev_cur, prev_target, chg;
             now += 10u;
             if (r < 4u) { clk = (uint16_t)rnd_n(1440u); }
             else if (r < 6u) { clk = 0xFFFFu; }
-            else if (r < 12u) { static const uint16_t edge[6] = { 1379u, 1380u, 359u, 360u, 1439u, 0u }; clk = edge[rnd_n(6u)]; }
-            if (r >= 12u && r < 30u) { now += (rnd_n(2u) ? 29990u : 29999u) + rnd_n(3u); }           /* 30 秒の境目へ */
+            else if (r < 14u) { static const uint16_t edge[8] = { 419u, 420u, 539u, 540u, 1019u, 1020u, 1319u, 1320u }; clk = edge[rnd_n(8u)]; }
+            if (r >= 14u && r < 30u) { now += (rnd_n(2u) ? 29990u : 29999u) + rnd_n(3u); }           /* 30 秒の境目へ */
             if (rnd_n(40u) == 0u) { pressed = !pressed; }
-            if (rnd_n(5000u) == 0u) { night_force_next(&n); }
-            before_mode = n.mode;
-            was_off_unwoken = (n.mode != (uint8_t)NIGHT_ON) && (n.awake == 0u);
-            passed = night_filter(&n, pressed, now);
+            if (rnd_n(5000u) == 0u) { bright_force_next(&n); forced_now = true; }
+            was_awake = n.awake != 0u;
+            dark_unwoken = (mbase == 0u) && !was_awake && (n.swallow == 0u);
+            passed = bright_filter(&n, pressed, now);
             if (pressed) {
-                if (passed && was_off_unwoken) { bad++; printf("  NG ② 消灯中の押下が渡った i=%u\n", i); }                          /* 消灯中の最初の押下は飲み込む */
-                if (was_off_unwoken && !n.awake) { bad++; printf("  NG ③ 起こしていない i=%u\n", i); }
-                if (n.awake) { last_press = now; woke = true; }
+                if (passed && dark_unwoken) { bad++; printf("  NG ② 目標 0%% の押下が渡った i=%u\n", i); }                          /* 完全消灯中の最初の押下は飲み込む */
+                if (dark_unwoken && !n.awake) { bad++; printf("  NG ② 起こしていない i=%u\n", i); }
+                if ((mbase != 0u) && (n.swallow == 0u) && !passed) { bad++; printf("  NG ③ 目標 %u の押下が飲み込まれた i=%u\n", mbase, i); }
+                if (n.awake) { last_press = now; woke = true; cancelled = false; }
             }
-            if (!pressed && !passed) { bad++; printf("  NG 離した標本が渡らない i=%u\n", i); }
-            if (n.mode == before_mode) { ch = night_update(&n, now, clk); if (ch != (n.mode != before_mode)) { bad++; printf("  NG ⑤(同じ mode で true)i=%u\n", i); } }
-            else { ch = night_update(&n, now, clk); if (ch != (n.mode != before_mode)) { bad++; printf("  NG ⑤ i=%u\n", i); } }
+            if (!pressed && !passed && (n.swallow == 0u)) { bad++; printf("  NG 離した標本が渡らない(飲み込み中でないのに)i=%u\n", i); }
+            prev_cur = n.cur; prev_target = n.target;
+            chg = bright_update(&n, now, clk);
+            mbase = (n.force != 0u) ? fpct[n.force] : f_table(clk, nv);
+            if (mbase != 0u) { cancelled = true; }                                                        /* 目標が 0 でなくなった(起こしは不要になって終わってよい) */
+            tchg = (n.target != prev_target) || forced_now;
+            cchg = n.cur != prev_cur;
+            if (((chg & BR_CHG_TARGET) != 0u) != tchg) { bad++; printf("  NG ⑤ TARGET ビット i=%u\n", i); }
+            if (((chg & BR_CHG_CUR) != 0u) != cchg) { bad++; printf("  NG ⑤ CUR ビット i=%u\n", i); }
+            if (((chg & BR_CHG_REACH) != 0u) && (n.cur != n.target)) { bad++; printf("  NG ⑤ REACH なのに cur != target i=%u\n", i); }
             /* ④ 起こしの長さ */
-            if (woke) {
+            if (woke && !cancelled) {
                 uint32_t el = now - last_press;
-                if (el < 30000u && n.force == 0u && !n.awake) { bad++; printf("  NG ④ 起こしが早く終わった el=%u i=%u\n", (unsigned)el, i); }
-                if (el >= 30000u && n.awake) { bad++; printf("  NG ④ 起こしが 30,000ms を超えて続いた el=%u i=%u\n", (unsigned)el, i); }
+                if (el < 30000u && !n.awake) { bad++; printf("  NG ④ 起こしが早く終わった el=%u i=%u\n", (unsigned)el, i); }
             }
-            /* ① 自動のときの mode */
-            if (n.force == 0u) {
-                bool inwin = (clk <= 1439u) && night_in_window(clk, APP_NIGHT_START_MIN, APP_NIGHT_END_MIN);
-                bool want_off = inwin && !n.awake;
-                if ((n.mode == (uint8_t)NIGHT_OFF) != want_off) { bad++; printf("  NG ① mode=%u inwin=%d awake=%d clk=%u i=%u\n", n.mode, inwin, n.awake, clk, i); }
+            if (n.awake && (now - last_press) >= 30000u) { bad++; printf("  NG ④ 起こしが 30,000ms を超えて続いた i=%u\n", i); }
+            /* ① 目標 */
+            if (n.target != (n.awake ? 30u : mbase)) { bad++; printf("  NG ① target=%u awake=%d mbase=%u clk=%u force=%u i=%u\n", n.target, n.awake, mbase, clk, n.force, i); }
+            /* ⑥ cur */
+            if (!((n.cur == 0u) || ((n.cur >= 5u) && (n.cur <= 100u)))) { bad++; printf("  NG ⑥ cur=%u i=%u\n", n.cur, i); }
+            if (!(forced_now || (!was_awake && n.awake)) && cchg) {
+                int d = (int)n.cur - (int)prev_cur;
+                if (!((d == 1) || (d == -1) || ((prev_cur == 5u) && (n.cur == 0u)) || ((prev_cur == 0u) && (n.cur == 5u)))) { bad++; printf("  NG ⑥ cur が飛んだ %u → %u i=%u\n", prev_cur, n.cur, i); }
             }
-            if (n.mode == (uint8_t)NIGHT_ON && night_level(&n) != NIGHT_LEVEL_ON) { bad++; }
-            if (n.mode == (uint8_t)NIGHT_OFF && night_level(&n) != 0u) { bad++; }
         }
     }
     CHECK_EQ(bad, 0);
 
-    TEST("F2 窓の境界の全探索: 既定の窓(1380〜360)で、全 1440 分 + 範囲外の分(1440〜65535 の 4,000 点)。start/end を変えた 50 万組(start = end・start > end・start < end)で、別の式(分を日にずらして数える)と一致");
+    TEST("F2 時間帯の全探索: 全 65,536 値(0〜1439 = 時間帯、1440〜65535 = 未同期)で、別に書いた式(f_table と同じ境界)と一致");
     bad = 0;
     {
         unsigned m;
         for (m = 0; m < 65536u; m++) {
-            bool e = (m <= 1439u) && ((m >= 1380u) || (m < 360u));
-            if (night_in_window((uint16_t)m, 1380u, 360u) != e) { bad++; }
-        }
-        for (i = 0; i < 500000u; i++) {
-            unsigned s = rnd_n(1440u), e2 = rnd_n(1440u), mm = rnd_n(1500u);
-            bool exp;
-            if (mm > 1439u) { exp = false; }
-            else if (s == e2) { exp = false; }
-            else {                      /* mm が s から e2 の手前まで(日をまたいで数える)に入るか */
-                unsigned len = (e2 + 1440u - s) % 1440u, off = (mm + 1440u - s) % 1440u;
-                exp = off < len;
-            }
-            if (night_in_window((uint16_t)mm, (uint16_t)s, (uint16_t)e2) != exp) { bad++; }
+            bright_t b2;
+            bright_init(&b2);
+            b2.val[3] = 0u;                                          /* 夜 = 0 にして、夜と他を区別する */
+            (void)bright_update(&b2, 10u, (uint16_t)m);
+            if (b2.target != f_table((uint16_t)m, 0u)) { bad++; }
         }
     }
     CHECK_EQ(bad, 0);
@@ -723,22 +741,22 @@ static void t_g(void)
     CHECK(adopted > 1000u && rejected > 1000u);
 }
 
-/* ============================================================ suspect */
-/* 設計 §14.3: 「押した指が離れるまで、その押下は渡さない(飲み込んだ押下が、途中から「普通のタップ」にならない)」
- * ui_update のタップ検出は、離しを 3 標本連続で確定する(UI_TAP_UP_N。タッチの 1〜2 標本の途切れを許す)。night_filter は離した最初の標本で飲み込みを終える。
- * 起こしの押下の途中でタッチが 1〜2 標本だけ途切れると、続きの押下が「普通のタップ」になり、更新要求と株価画面への復帰が起きる。 */
+/* ============================================================ H(Phase 7a の SUSPECT-1 = テスト担当の指摘 S-N1 を、Phase 8b の対策で通常の試験に格上げした) */
+/* 設計 §15.6: 起こした押下の離しは、押下なしの標本が連続 3 つ(ui_update の UI_TAP_UP_N と同じ)で確定する。
+ * 起こしの押下の途中でタッチが 1〜2 標本だけ途切れても、続きの押下が「普通のタップ」になって更新要求・画面の切り替えを起こさない。 */
 static unsigned run_flicker(unsigned gap)
 {
-    night_t n;
+    bright_t n;
     ui_t u;
     uint32_t now = 100000u;
     unsigned i, taps = 0;
     ui_ev_t ev;
     const unsigned total = 5u + gap + 5u + 6u;
 
-    night_init(&n);
+    bright_init(&n);
+    n.val[3] = 0u;                                                      /* 夜 0% */
     ui_init(&u, now);
-    (void)night_update(&n, now, 1400u);                                 /* 23:20 = 窓の中。消灯 */
+    (void)bright_update(&n, now, 1400u);                                /* 23:20 = 夜。目標 0% */
     for (i = 0; i < total; i++) {
         nav_sample_t s;
         bool pressed = (i < 5u) || (i >= 5u + gap && i < 5u + gap + 5u);
@@ -746,38 +764,36 @@ static unsigned run_flicker(unsigned gap)
         now += 10u;
         memset(&s, 0, sizeof s);
         s.pressed = pressed; s.points = pressed ? 1u : 0u; s.x = 100u; s.y = 100u;
-        if (!night_filter(&n, s.pressed, now)) { real = NULL; }
-        (void)night_update(&n, now, 1400u);
+        if (!bright_filter(&n, s.pressed, now)) { real = NULL; }
+        (void)bright_update(&n, now, 1400u);
         ui_update(&u, real, now);
         while (ui_event_pop(&u, &ev)) { taps++; }
     }
     return taps;
 }
 
-static int t_suspect(void)
+static void t_h(void)
 {
-    int bad = 0;
-    unsigned g;
-    printf("[SUSPECT-1 消灯中に起こした押下の途中で、タッチが 1〜2 標本だけ途切れても、続きの押下を「普通のタップ」にしない(設計 §14.3「押した指が離れるまで」。ui_update は離しを 3 標本で確定する)]\n");
-    for (g = 1; g <= 2; g++) {
-        unsigned taps = run_flicker(g);
+    unsigned g, taps;
+
+    TEST("H S-N1 目標 0% で起こした押下の途中で、タッチが 1〜2 標本だけ途切れても、続きの押下を「普通のタップ」にしない(設計 §15.6)。途切れなし・1・2 標本 = 更新要求のタップ 0 回");
+    for (g = 0; g <= 2; g++) {
+        taps = run_flicker(g);
         printf("  途切れ %u 標本: 更新要求のタップ %u 回(期待 0)\n", g, taps);
-        if (taps != 0u) { bad++; }
+        CHECK_EQ(taps, 0);
     }
-    {   /* 対照: 3 標本以上の途切れは別の押下(タップになってよい)。途切れなしは 0 回 */
-        unsigned t0 = run_flicker(0), t3 = run_flicker(3);
-        printf("  対照: 途切れなし %u 回(期待 0)・途切れ 3 標本 %u 回(別の押下。1 回でよい)\n", t0, t3);
-        if (t0 != 0u) { bad++; }
-    }
-    return bad;
+    TEST("H S-N1 対照: 3 標本以上の途切れは別の押下(起きている間の普通のタップ。1 回)");
+    taps = run_flicker(3u);
+    CHECK_EQ(taps, 1);
+    taps = run_flicker(4u);
+    CHECK_EQ(taps, 1);
 }
 
 int main(int argc, char **argv)
 {
-    if ((argc > 1) && (strcmp(argv[1], "--suspect") == 0)) {
-        int b = t_suspect();
-        printf("test_p37_indep --suspect: %d 件の不具合の可能性\n", b);
-        return b == 0 ? 0 : 1;
+    if ((argc > 1) && (strcmp(argv[1], "--flicker") == 0)) {            /* run.sh の S48: S-N1 の対策(離しの 3 標本)だけを単独で見る */
+        t_h();
+        TEST_REPORT("test_p37_indep --flicker");
     }
     t_a();
     t_b();
@@ -786,5 +802,6 @@ int main(int argc, char **argv)
     t_e();
     t_f();
     t_g();
+    t_h();
     TEST_REPORT("test_p37_indep");
 }

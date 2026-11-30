@@ -751,3 +751,39 @@ cd D:\workspace\rx72n\rx72n_gcc
 ### 注意
 - 書込み・実機操作・COM・gdb・rfp-cli は**未実施**。`wifi_sw.h` は未変更。ランナーは起動したまま。
 - `.settings/*.properties` のタイムスタンプ行をビルドが書き換えた可能性がある(この回は `git status` で未確認)。
+
+## 追記: 2026-11-30 15:21〜15:25 (JST) Phase 8b(LCD 輝度制御: `bl_pwm.c` `bright_core.c` 新規、`night_core.c` 削除)の既定構成 clean ビルド(ビルド担当)
+
+前提: e2studio / e2studioc / make / rfp-cli / e2-server-gdb / rx-elf-gdb のプロセス無し。`jobs/runner.alive` が 2026-11-29 00:11 で古かったため(ランナー停止)、`tools/job-runner.ps1` を `Start-Process` で起動(`start-runner.cmd` は使っていない。`pause` があるため)。起動後 `runner.alive` が更新された(15:21:50)。別プロセスの `rx72n_gcc` のランナー(PID 8936)は触っていない。`src/app/wifi_sw.h` は未変更(`APP_BRIGHT` = (1)、`APP_WX` = (1)、`APP_WX_WEATHER` = (1)、ほかの試験スイッチ = (0))。`wifi_secret.h` は開いていない・内容を出していない。書込み・実機操作・COM・gdb・rfp-cli は**未実施**。製品コードは変更していない。
+
+| 時刻(JST) | コマンド | 結果 | 備考 |
+|---|---|---|---|
+| 15:21:50 | ランナー起動(`Start-Process ... tools\job-runner.ps1`) | 成功 | `runner.alive` 更新を確認 |
+| 15:22:55〜15:23:21 | `tools/submit-job.sh build '{"mode":"Headless","clean":true}' 400`(ジョブ `152155-build`) | **結果の判定は不正確**(exit 0 だが「ELFが見つからない」。ログが途中まで) | ランナーが `Build Finished`(clean 段)の後の段階で結果を書いた。ELF は 15:23:24 に生成された(3 秒後)。ログに app の `Building file` 行が出ていない。ランナーの結果・ログは全体を反映しないので、以下の判定は次の行で行った |
+| 15:24:17〜15:24:42 | `powershell -File tools\build.ps1 -Mode Headless -Clean -TimeoutSec 400`(ログ = `jobs/bl8b/clean-build.log`) | **成功**(exit 0、`Build Finished. 0 errors, 2 warnings`、所要 25 秒) | clean 段(0 errors, 0 warnings)→ all 段。Makefile は自動で再生成され、`subdir.mk` に `bl_pwm.c` `bright_core.c` が入り、`night_core` は無い。再コンパイルは app 24 ファイル・smc_gen 41 ファイル。ログ末尾の llvm manifest エラーは従来どおり(影響なし) |
+
+### 成果物(`HardwareDebug\rx72n_stockview.elf` / `.mot` / `.map`。`jobs\artifacts\` へコピー)
+| 項目 | 値 | 前回 N2(2026-11-28 09:35、Phase 6d) | 差 |
+|---|---|---|---|
+| `rx72n_stockview.elf` | 2,014,084 バイト | 1,964,828 | +49,256(デバッグ情報を含む) |
+| `rx72n_stockview.mot` | 1,932,130 バイト | 1,926,970 | +5,160 |
+| `rx-elf-size` text / data / bss | **641,104 / 2,880 / 22,716** | 639,388 / 2,880 / 22,716 | text +1,716、data 0、bss 0 |
+| ROM(text + data) | 643,984 | 642,268 | +1,716 |
+
+- 上限との比較: ROM +24,000 以内 → **満たす**(+1,716)。`.bss` +128 以内 → **満たす**(0)。
+- 保存先: `jobs\artifacts\B1-product.elf`(2,014,084 バイト)、`B1-product.mot`(1,932,130 バイト)、`B1-product.map`(327,024 バイト)。ビルドログ = `jobs\bl8b\clean-build.log`。`jobs/` は git 管理外。ELF/MOT/MAP には Wi-Fi の設定(SSID・パスワード)が入りうるので `jobs\artifacts\` の外へ出さない。
+
+### シンボルの確認(`rx-elf-nm` / `rx-elf-objdump`。`D:\Renesas\GNURX\GCC_fo_ Renesas_RX_14.2.0.202607-GNURX-ELF\rx-elf\rx-elf\bin\`)
+- `bl_` で始まる関数 3 件(`_bl_start` `_bl_set_duty` `_bl_read_hw_status`)、`bright_` で始まるシンボル 11 件(`_bright_init` `_bright_update` `_bright_filter` `_bright_force_next` `_bright_clamp` `_bright_calc_pwm` `_bright_slot` `_bright_apply`(t) ほか)が入っている。
+- **`night_` で始まるシンボルは 0 件**。
+- `APP_BRIGHT` の既定 = (1)(`src/app/wifi_sw.h` 81 行目)。
+- GPTW1: `bl_pwm.o` の逆アセンブルに GPTW1 の番地 `0xC2100` の参照が 4 箇所(`iodefine.h` の定義どおり)。MPC の P67PFS 設定も含まれる。MSTP(GPTW1 = `MSTPCRA.BIT.MSTPA7`)の書込みは、逆アセンブルでは番地を直接確認できず(レジスタ経由の可能性)。**未確認**。
+- 各オブジェクト(サイズ = text / data / bss): `bl_pwm.o` 579 / 0 / 1、`bright_core.o` 1,164 / 0 / 0、`app_main.o` 2,300 / 2 / 614、`app_logfmt.o` 3,415 / 0 / 0、`lcd_panel.o` 550 / 0 / 280。
+
+### 警告・エラー
+- `0 errors, 2 warnings`(clean 段は 0 件、all 段の 2 件)。2 件とも既知の smc_gen の `-Wstack-usage=100` 非対応: `src/smc_gen/r_bsp/mcu/all/r_bsp_common.c:105` `delay_wait`、`src/smc_gen/r_bsp/mcu/all/r_rx_intrinsic_functions.c:347` `R_BSP_ChangeToUserMode`。
+- **`applog_fmt_bl` を含む app 24 ファイルの警告は 0 件**(スタック使用量の警告も無し。上限 100 バイト以内。設計メモの見積は 96 バイト)。`bl_pwm.c` `bright_core.c` `app_logfmt.c` も警告なし。
+
+### 注意(ランナーの結果について)
+- 今回の `152155-build` ジョブは、ランナーが `ELFが見つからない` と報告したが、実際は 3 秒後に ELF が生成された。ランナーの結果は all 段の完了を待っていない可能性がある。**当面のビルドは `tools\build.ps1 -Mode Headless` の直接実行でログを取る**(ログが全段そろう)。ランナーの待ち方の修正は別途(デバッグ担当・コーダーへ依頼が要る場合は報告)。
+- 書込み・実機操作は未実施。`wifi_sw.h` は未変更。ランナーは起動したまま。

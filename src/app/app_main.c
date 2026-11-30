@@ -25,8 +25,9 @@
 #include "clk_assets.h"
 #endif
 #include "app_main.h"
-#if APP_NIGHT
-#include "night_core.h"          /* 7a: 夜間のバックライト消灯(docs/design.md §14) */
+#if APP_BRIGHT
+#include "bright_core.h"         /* 8b: 時間帯の自動輝度(docs/design.md §15) */
+#include "bl_pwm.h"              /* [hw] 用の bl_read_hw_status */
 #endif
 #if APP_WIFI_ON
 #include "wifi_at.h"
@@ -74,10 +75,10 @@ static bool           s_err_sent;                /* (A) を一度でも出した
 static uint32_t       s_rxerr_tick;
 static bool           s_rxerr_sent;
 
-#if APP_NIGHT   /* ---- 7a 夜間のバックライト ---- */
-static night_t  s_night;
-static uint16_t s_night_clk = STK_NONE16;       /* [bl] の clk 用(直近の night_update に渡した時刻) */
-static bool     s_bl_ok;                        /* lcd_init が成功した(失敗のとき lcd_bl_set を呼ばない) */
+#if APP_BRIGHT   /* ---- 8b 時間帯の自動輝度 ---- */
+static bright_t s_br;
+static uint16_t s_br_clk = STK_NONE16;          /* [bl] の clk 用(直近の bright_update に渡した時刻) */
+static bool     s_bl_ok;                        /* lcd_init と lcd_bl_start が成功した(失敗のとき lcd_bl_set を呼ばない) */
 #endif
 
 static void tick_callback(void *pdata)
@@ -183,22 +184,35 @@ static void log_errors(uint32_t now)
     }
 }
 
-#if APP_NIGHT
-/* 7a: [bl] を 1 行(状態 = s_night。cause を渡す)。tick は [hb] と同じ 10ms カウンタ */
+#if APP_BRIGHT
+/* 8b: [bl] を 1 行(状態 = s_br。cause を渡す)。tick は [hb] と同じ 10ms カウンタ */
 static void log_bl(uint8_t cause)
 {
-    uint8_t pct = (night_level(&s_night) == 0u) ? 0u : 100u;
-
-    emit(applog_fmt_bl(s_line, sizeof(s_line), night_mode_name(s_night.mode), night_cause_name(cause), pct, s_night_clk, g_app_dbg.tick));
+    emit(applog_fmt_bl(s_line, sizeof(s_line), bright_mode_name(s_br.target), bright_cause_name(cause), s_br.target, s_br.cur,
+                       bright_slot_name(s_br.slot), s_br_clk, g_app_dbg.tick));
 }
 
-/* 7a: mode が変わったとき: バックライトを切り替えて [bl] を出す */
-static void night_apply(void)
+/* 8b: s のとき [hw](P67・GPTW1 のレジスタの値) */
+static void log_hw(void)
 {
-    if (s_bl_ok) {
-        lcd_bl_set(night_level(&s_night));
+    applog_hw_t hw;
+
+    bl_read_hw_status(&hw);
+    emit(applog_fmt_hw(s_line, sizeof(s_line), &hw));
+}
+
+/* 8b: bright_update の結果を反映する。cur が変われば lcd_bl_set、目標が変われば [bl]、なめらかな変化が終われば [bl cause=reach] */
+static void bright_apply(uint8_t chg)
+{
+    if (((chg & BR_CHG_CUR) != 0u) && s_bl_ok) {
+        lcd_bl_set(s_br.cur);
     }
-    log_bl(s_night.cause);
+    if ((chg & BR_CHG_TARGET) != 0u) {
+        log_bl(s_br.cause);
+    }
+    if ((chg & BR_CHG_REACH) != 0u) {
+        log_bl((uint8_t)BRIGHT_C_REACH);
+    }
 }
 #endif
 
@@ -213,8 +227,8 @@ static void uart_command(uint32_t now_ms)
     }
     switch (applog_cmd_parse(ch)) {
     case APPLOG_CMD_WX:    ui_tap_inject(&s_ui, UI_SRC_UART); break;     /* 更新の仮想タップ。取得は UI_EV_TAP を見て tick_step が行う */
-#if APP_NIGHT
-    case APPLOG_CMD_BL:    night_force_next(&s_night); break;            /* 7a: 試験用。次の night_update(同じ tick)で mode が変われば [bl cause=uart] */
+#if APP_BRIGHT
+    case APPLOG_CMD_BL:    bright_force_next(&s_br); break;              /* 試験用。次の bright_update(同じ tick)で [bl cause=uart] */
 #endif
     case APPLOG_CMD_STATE:
         log_state("st", true);
@@ -224,8 +238,9 @@ static void uart_command(uint32_t now_ms)
 #if APP_WX_PRODUCT
         wx_log_state(now_ms);
 #endif
-#if APP_NIGHT
-        log_bl((uint8_t)NIGHT_C_STATE);
+#if APP_BRIGHT
+        log_bl((uint8_t)BRIGHT_C_STATE);
+        log_hw();
 #endif
         break;
     case APPLOG_CMD_HELP:
@@ -261,8 +276,8 @@ static void tick_step(uint32_t now, uint32_t *last_hb, uint32_t *last_uf, bool t
         }
         real = &smp;
     }
-#if APP_NIGHT   /* 7a: 消灯中の最初のタッチは起こすだけ。更新要求・画面の切り替えにしない(標本なし = 状態を変えない) */
-    if ((real != NULL) && !night_filter(&s_night, real->pressed, now_ms)) {
+#if APP_BRIGHT   /* 8b: 目標 0% のとき最初のタッチは起こすだけ(離しは 3 標本連続で確定)。更新要求・画面の切り替えにしない(標本なし = 状態を変えない) */
+    if ((real != NULL) && !bright_filter(&s_br, real->pressed, now_ms)) {
         real = NULL;
     }
 #endif
@@ -289,13 +304,11 @@ static void tick_step(uint32_t now, uint32_t *last_hb, uint32_t *last_uf, bool t
     clk_ui(&s_cview, now_ms);    /* 時刻・日付・天気(設計 §13.8)。時刻が未同期の間は clock_min = 0xFFFF で、ui_screen_step が時計・天気画面へ切り替えない */
     ui_set_clk(&s_ui, &s_cview);
 #endif
-#if APP_NIGHT   /* 7a: 窓の判定(株価の時計 clock_min。取得のないビルドは未同期 = 消さない)。取得・描画・画面の切り替えは止めない */
+#if APP_BRIGHT   /* 8b: 時間帯の判定(株価の時計 clock_min。取得のないビルドは未同期 = 昼の値)。取得・描画・画面の切り替えは止めない */
 #if APP_WX_PRODUCT
-    s_night_clk = s_view.clock_min;
+    s_br_clk = s_view.clock_min;
 #endif
-    if (night_update(&s_night, now_ms, s_night_clk)) {
-        night_apply();
-    }
+    bright_apply(bright_update(&s_br, now_ms, s_br_clk));
 #endif
     ui_update(&s_ui, real, now_ms);
 #if (!APP_STK_PREVIEW) && (APP_CLK_PREVIEW != 1)
@@ -398,8 +411,8 @@ void app_main(void)
     if (s_draw_ok) {
         (void)lcd_underflow_poll();  /* 結果は捨てる: 表示開始時の1回は GLCDC の初回検出(実機8回で再現)。uf に数えない */
     }
-#if APP_NIGHT
-    s_bl_ok = s_draw_ok;
+#if APP_BRIGHT
+    s_bl_ok = s_draw_ok && lcd_bl_start();   /* 失敗(lcd_init の失敗・PWM の計算の失敗)のときは lcd_bl_set を呼ばない(後者は GPIO の High のまま点灯) */
 #endif
     log_init("lcd", s_draw_ok);
     touch_ok = touch_init();     /* 失敗時はタッチ無効のまま(ui_update は標本なしで動かす) */
@@ -424,9 +437,9 @@ void app_main(void)
 #if APP_WX_PRODUCT
     wx_init(s_tick * NAV_SAMPLE_MS);   /* [init] ×4 と [perf] の後。3 秒後に接続を始める(wifi_secret.h が無ければ OFF) */
 #endif
-#if APP_NIGHT
-    night_init(&s_night);        /* 点灯のまま(lcd_init が点けた)。起動直後に [bl] を 1 行 */
-    log_bl((uint8_t)NIGHT_C_BOOT);
+#if APP_BRIGHT
+    bright_init(&s_br);          /* 100% のまま(lcd_init が点けた)。起動直後に [bl] を 1 行 */
+    log_bl((uint8_t)BRIGHT_C_BOOT);
 #endif
 
     for (;;) {
