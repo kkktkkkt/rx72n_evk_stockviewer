@@ -1088,3 +1088,68 @@ R-BL: `\[bl\] mode=(on|dim|off) cause=(boot|night|day|touch|timeout|uart|state) 
 - 試験用コマンド `b`(`[help]` には載せない): 自動 → 消灯 → 点灯 → 自動。1 回ごとに 2 秒以上あける。
 - 消灯中の最初のタッチは `[ev] btn=tap` を出さない(起こすだけ)。UART `x` は消灯中でも効き、起こさない。
 - 出さないもの: SSID・パスワード・IP・応答の本文。
+
+---
+
+## 15. 輝度の調整(時間帯の自動輝度・調整画面・HW PWM)での UART(2026-11-30。Phase 8。`docs/design.md` §15)
+
+状態: **設計(未実装・未検証)**。**Phase 7a の `[bl]`(`design.md` §14.4)を置き換える**。`[hb]` `[init]` `[boot]` `[err]` `[st]` `[perf]` `[wifi]` `[stk]` `[wx]` `[ev]` の書式は変えない。`[scr]` は `to=adj` と `pal=9` を足す(§14.1 の `R-SCR`)。`[help]` は変えない。
+**秘密・プライバシー**: SSID・パスワード・IP・MAC・応答の本文は出さない(出すのは数値と名前だけ)。
+
+### 15.0 結論
+
+| # | 決定 | 内容 |
+|---|---|---|
+| 1 | `[bl]` | **目標 `pct`・実際の `cur`・時間帯 `slot` を持つ**。`mode` は `pct` から決まる(0 = `off`、100 = `on`、他 = `dim`)。**目標が変わるたびに 1 行 + 着いたとき(`cause=reach`)+ `s`**。なめらかな変化の途中は出さない |
+| 2 | `[adj]` | 調整画面の入退場・操作・`s` の応答。`m d e n` = 朝・昼・夕・夜の設定値(%) |
+| 3 | `[hw]` | `s` のとき 1 行。P67 と GPTW1 のレジスタ(数値だけ。gdb なしで UART から HW PWM の状態を判定できる) |
+| 4 | `[scr]` | `to=adj`、`pal=9` を足す。**調整画面の間は、自動切り替え(`to=clock` など)が出ない** |
+| 5 | コマンド | `b` = 強制の明るさの巡回(自動 → 0 → 5 → 20 → 50 → 100 → 自動)。`a` = 調整画面を開く / 閉じる。調整画面の中だけ `n`(選択行を次へ)・`+` / `-`(値を ±5%)。**`tools/job-runner.ps1` ほかの `tx` の許可文字に `a` を足す**(`b` `n` `+` `-` は既にある。デバッグ担当) |
+
+### 15.1 書式
+
+```
+[bl] mode=<on|dim|off> cause=<boot|slot|touch|timeout|uart|state|adj|prev|reach> pct=<0..100> cur=<0..100> slot=<morn|day|eve|night|none> clk=<hhmm|none> tick=<n>
+[adj] ev=<enter|close|timeout|minus|plus|select|preview|state> sel=<morn|day|eve|night> m=<n> d=<n> e=<n> n=<n> tick=<n>
+[hw] P67 pmr=<0|1> pdr=<0|1> podr=<0|1> pidr=<0|1> pfs=0x<hh> mstpa7=<0|1> gtcr=0x<hhhhhhhh> gtior=0x<hhhhhhhh> gtpr=<n> gtccrb=<n> gtcnt=<n>
+```
+
+意味・出す時・整合は `design.md` §15.9。`tick` は `[hb]` と同じ 10ms カウンタ。
+
+### 15.2 正規表現(Python の `re`、1行ずつ `fullmatch`)
+
+```
+R-BL2  : \[bl\] mode=(on|dim|off) cause=(boot|slot|touch|timeout|uart|state|adj|prev|reach) pct=(\d{1,3}) cur=(\d{1,3}) slot=(morn|day|eve|night|none) clk=(\d{4}|none) tick=(\d+)
+R-ADJ  : \[adj\] ev=(enter|close|timeout|minus|plus|select|preview|state) sel=(morn|day|eve|night) m=(\d{1,3}) d=(\d{1,3}) e=(\d{1,3}) n=(\d{1,3}) tick=(\d+)
+R-HW   : \[hw\] P67 pmr=([01]) pdr=([01]) podr=([01]) pidr=([01]) pfs=0x([0-9a-f]{2}) mstpa7=([01]) gtcr=0x([0-9a-f]{8}) gtior=0x([0-9a-f]{8}) gtpr=(\d+) gtccrb=(\d+) gtcnt=(\d+)
+R-SCR  : \[scr\] to=(stock|clock|adj) pal=([0-9]) clk=(\d{4}|none) kind=(sun|partly|cloud|fog|rain|snow|thunder|unknown|none) temp=(-?\d{1,2}|none) tick=(\d+)
+```
+
+**整合(正規表現のほかに判定する)**: `[bl]` は `mode=off` ⇔ `pct=0`、`mode=on` ⇔ `pct=100`。`[scr]` は `to=stock` → `pal=0`、`to=clock` → `pal` 1〜8(`1 + kind`。`kind=none` は 8)、`to=adj` → `pal=9`。`[adj]` の `m d e n` は朝・昼・夕が 5〜100、夜が 0〜100 の 5 刻み。`[hw]` は `pfs=0x1e` のとき `pmr=1`。
+
+### 15.3 ホストで試験する関数(`design.md` §15.10 の H-B9)
+
+| 関数 | 内容 |
+|---|---|
+| `applog_fmt_bl(buf, size, mode, cause, pct, cur, slot, clk_min, tick)` | `[bl]` 1 行(`\r\n` 込み)。全 `cause`・全 `slot`・境界値(`pct` 0 / 5 / 100、`tick` = 0xFFFFFFFF、`clk` = none / 2359)で R-BL2 に fullmatch。`mode` と `pct` の整合は呼び出し側(`bright_core`)が決める。失敗は 0 で `buf[0] = '\0'` |
+| `applog_fmt_adj(buf, size, ev, sel, m, d, e, n, tick)` | `[adj]` 1 行。R-ADJ |
+| `applog_fmt_hw(buf, size, &bl_hw)` | `[hw]` 1 行。R-HW(`pfs` `gtcr` `gtior` は 16 進の小文字、桁数固定) |
+| `applog_cmd_parse(ch)` | `'a'` → `APPLOG_CMD_ADJ`、`'b'` → `APPLOG_CMD_BL`、`'n'` → `APPLOG_CMD_NEXT`、`'+'` → `APPLOG_CMD_PLUS`、`'-'` → `APPLOG_CMD_MINUS`(**製品では調整画面の中だけ効く**。専用モード `APP_WIFI_TEST` の `n` `p` `d` は今までどおり) |
+
+### 15.4 試験項目(実機。UB1〜UB9。`design.md` §15.10 の U-B1〜U-B9 と対応)
+
+**前提**: §13.5・§14 と同じ(SW3 の 2ch = OFF、給電、`wifi_secret.h` あり、COM7 を他が開いていない、PC の時計が NTP で合っている)。`serial` ジョブ。**窓(時間帯)の試験は `-DAPP_BRIGHT_T_*` を今の時刻の前後にしたビルド**。**ユーザーが寝ている間に UART と gdb でできる**(タッチを要するのは UB5・UB6 = 朝にユーザー)。
+
+| ID | 対応 | 合格条件(UART) |
+|---|---|---|
+| UB1 | U-B1 | 起動: `[bl] mode=on cause=boot pct=100 cur=100 ...` が 1 行。`s` の `[hw]` が `pmr=1 pdr=1 pfs=0x1e mstpa7=0 gtcr=0x00000001 gtior=0x01190000 gtpr=5999 gtccrb=5999`。`[hb]` が `err=0 uf=0 drop=0` |
+| UB2 | U-B2 | `tx=b` を 2 秒おき: `pct=0`・`5`・`20`・`50`・`100`・自動(各 `cause=uart`)。各段の `s` の `[hw]` の `gtccrb` = 0 / 300 / 1200 / 3000 / 5999。`cur` = `pct`(即時) |
+| UB3 | U-B3 | 時間帯の境界の分に `cause=slot`(`slot` が変わる)→ `cur` が 1% ずつ → `cause=reach`(`tick` の差 ≒ 20 x 変化量 ± 5%)。未同期の間は `slot=none pct=<昼の値>` |
+| UB4 | U-B4 | `tx=a` → `[adj] ev=enter`・`[scr] to=adj pal=9`・`[bl] cause=adj`。`n` で `ev=select`、`+` / `-` で `ev=plus` / `minus`(±5%、クランプ)。夜を 0% にしても調整中の `[bl] pct` は 20 以上。`tx=a` → `ev=close`・`[scr] to=stock`・時間帯の値へ。調整画面の間は `[scr] to=clock` が出ない。30 秒操作しない → `ev=timeout` |
+| UB5 | U-B5 | (朝にユーザー)`target = 0`(`b` の 0%)のとき 1 回触る → `[bl] cause=touch pct=30`、`[ev] btn=tap` と `[stk] busy=1` が出ない、30 秒後(`tick` の差 3,000 ± 3)`cause=timeout`。`target ≧ 5` のタッチは `[ev] btn=tap` |
+| UB6 | U-B6 | (朝にユーザー)1.2 秒以上の押下 → `[adj] ev=enter`。1 秒で離す → `[ev] btn=tap`。起動から押下が続く試験で `ev=enter` が出ない |
+| UB7 | U-B7 | 調整画面の間の `tx=x` は `[ev]` も `[stk] busy` も出ない |
+| UB8 | U-B8 | 5% / 0% の間も `[stk] cycle=` 600 ± 3 秒、`[wx] res=ok` が毎周期、`uf` が増えない |
+| UB9 | U-B9 | 受信ログに U-9 の語・IP・MAC・`[wifiv]` が 0 件(一致数だけ報告) |
+
+- **判定の順**: 書式(R-BL2・R-ADJ・R-HW・R-SCR)→ 整合(§15.2)→ 値の範囲 → `[hw]` と `[bl]` の対応(UB2)→ 間隔(UB3・UB5)。
